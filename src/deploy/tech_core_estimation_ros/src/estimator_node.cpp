@@ -8,6 +8,7 @@
 #include <sensor_msgs/distortion_models.hpp>
 #include <tech_core_estimation_ros/estimator_parameters.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <stdexcept>
 
@@ -73,6 +74,15 @@ void EstimatorNode::onFrame(const Image::ConstSharedPtr & image, const CameraInf
   ++frames_;
   if (image->header.stamp.sec == 0 && image->header.stamp.nanosec == 0) {
     ++invalid_stamp_;
+    return;
+  }
+  const auto width = (info->roi.width ? info->roi.width : info->width) / std::max(1u, info->binning_x);
+  const auto height = (info->roi.height ? info->roi.height : info->height) / std::max(1u, info->binning_y);
+  if (image->width != width || image->height != height) {
+    RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
+      "Image size %ux%u differs from CameraInfo size %ux%u after ROI and binning (pixel)",
+      image->width, image->height, width, height);
+    ++invalid_calibration_;
     return;
   }
   namespace distortion = sensor_msgs::distortion_models;

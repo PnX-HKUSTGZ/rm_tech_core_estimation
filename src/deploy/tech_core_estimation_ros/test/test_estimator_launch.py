@@ -21,7 +21,7 @@ import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, RegionOfInterest
 from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
@@ -134,7 +134,8 @@ class TestCameraStream(unittest.TestCase):
         image = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
         image.header.stamp = stamp.to_msg()
         image.header.frame_id = optical_frame
-        info = CameraInfo(header=image.header, width=image.width, height=image.height,
+        resolution = case.get('resolution', {'width': image.width, 'height': image.height})
+        info = CameraInfo(header=image.header, **resolution,
                           distortion_model=case.get('distortion_model', 'plumb_bob'), d=case['distortion'],
                           k=np.ravel(case['camera_matrix']).astype(float))
         self.info_pub.publish(info)
@@ -191,6 +192,19 @@ class TestCameraStream(unittest.TestCase):
         self.expect_pose(frame, case)
         self.set_estimation(False)
         expect_stopped()
+
+    def test_image_size_after_roi_and_binning(self):
+        """@brief 合并后标定宽度多一个 pixel 时拒绝该帧，指定匹配的 ROI 后恢复位姿和 TF。"""
+        self.set_estimation(True)
+        self.addCleanup(self.set_estimation, False)
+        frame, case = self.solvable_frame()
+        height, width = frame.shape[:2]
+        resolution = dict(width=2 * width + 2, height=3 * height, binning_x=2, binning_y=3)
+        matrix = np.diag([2, 3, 1]) @ case['camera_matrix']
+        sample = dict(case, camera_matrix=matrix, resolution=resolution)
+        self.expect_failure(frame, sample, ['invalid_calibration'])
+        resolution['roi'] = RegionOfInterest(width=2 * width, height=3 * height)
+        self.expect_pose(frame, sample)
 
     def test_golden_stream_and_failures(self):
         """@brief 启用后逐帧验证参考解、异常输入计数和恢复后的输出。"""

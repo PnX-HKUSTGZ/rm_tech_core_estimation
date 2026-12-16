@@ -60,6 +60,7 @@ private:
    * @param[in] image 原始 RGB8 或 BGR8 相机图像，坐标单位 pixel。
    * @param[in] info 同一时间戳的原始针孔标定，焦距与主点单位 pixel。
    * @note 零时间戳帧在推理前丢弃，计入 invalid_stamp。
+   * @note 图像尺寸与 ROI、像素合并换算后的尺寸不符时丢弃该帧，计入 invalid_calibration。
    */
   void onFrame(const Image::ConstSharedPtr & image, const CameraInfo::ConstSharedPtr & info);
 

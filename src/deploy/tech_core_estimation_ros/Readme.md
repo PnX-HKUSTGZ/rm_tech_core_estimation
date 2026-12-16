@@ -5,7 +5,7 @@ ROS 2 组件 `tech_core_estimation_ros::EstimatorNode` 同步相机图像和标�
 ## 数据流
 
 1. 节点启动时加载 [TechCoreModel](../tech_core_estimation_model/Readme.md)，按发布目录中的点序取出核心系三维点。`start_estimation_init` 决定启动时是否订阅相机数据。
-2. 同步消息通过时间戳和畸变模型检查后，节点用三维点和首份标定创建 [TechCoreEstimator](../tech_core_estimation/Readme.md)。换算后的内参或畸变系数改变时重新创建。
+2. 同步消息通过时间戳、图像尺寸和畸变模型检查后，节点用三维点和首份标定创建 [TechCoreEstimator](../tech_core_estimation/Readme.md)。换算后的内参或畸变系数改变时重新创建。
 3. 模型库处理原图。检出目标后，节点按原顺序把像素坐标和有效标记传给解算器。解算器使用畸变系数求得 `camera_from_core`。
 4. 解算成功后，节点按图像时间戳查询 `world_from_camera`，合成并发布 `world_from_core = world_from_camera · camera_from_core`。
 
@@ -34,6 +34,8 @@ ros2 launch tech_core_estimation_ros tech_core_estimation.launch.py \
 控制发布者使用同一 QoS 并保持在线，后启动的节点就能收到最近一条指令。停止识别时，节点注销 `image` 和 `camera_info` 订阅，保留已加载的模型。此时节点不解码图像、不运行推理和 PnP，也不发布位姿、TF 和调试图。重新开始识别时重建两项订阅。重复指令不改变订阅。
 
 `image_transport` 使用 raw 传输和传感器数据 QoS。畸变模型接受空字符串、`plumb_bob`、`rational_polynomial`。主点、焦距和 ROI 偏移以 pixel 为单位。主点先减去 ROI 偏移，再与焦距一起除以各轴的像素合并因子，因子 0 按 1 处理。
+
+有效宽高取 ROI 对应尺寸（值为 0 时取 `CameraInfo` 的全分辨率尺寸），分别整除 `binning_x`、`binning_y`。与图像尺寸不符时，节点丢弃该帧，递增 `invalid_calibration`，每 5 s 最多输出一次含两组尺寸的错误日志。
 
 TF 树须能在采集时刻从图像的相机光学系变换到 `world_frame`。零时间戳、标定被拒绝、图像转换报错、未检出、解算未通过或 TF 查询异常时，该帧不发布位姿和 TF。
 
