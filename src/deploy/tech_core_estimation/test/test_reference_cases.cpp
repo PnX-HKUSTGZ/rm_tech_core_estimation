@@ -23,7 +23,7 @@ TEST(ReferenceCases, ReplaysPythonEstimatesAndDiagnostics)
   }
   camera.distortion = data["distortion"].as<std::vector<double>>();
   std::string error;
-  const auto estimator = PnPEstimator::create(model, camera, {}, error);
+  const auto estimator = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(estimator) << error;
   ASSERT_EQ(data["cases"].size(), 40u);
   for (const auto & frame : data["cases"]) {

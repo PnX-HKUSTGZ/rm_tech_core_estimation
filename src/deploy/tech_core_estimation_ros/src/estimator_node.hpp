@@ -71,7 +71,7 @@ private:
   tech_core_estimation::KeypointModel keypoints_;  ///< 发布目录中的核心系关键点，单位 m。
   tech_core_estimation::PnPConfig config_;  ///< 启动时读取的 PnP 参数。
   std::optional<tech_core_estimation::CameraIntrinsics> calibration_;  ///< 最近提交给解算器的有效内参与畸变系数。
-  std::optional<tech_core_estimation::PnPEstimator> estimator_;  ///< 对应该标定的解算器；创建失败时为空。
+  std::optional<tech_core_estimation::TechCoreEstimator> estimator_;  ///< 对应该标定的解算器；创建失败时为空。
   std::string world_frame_;  ///< 机械臂基座（世界系）的 TF frame。
   std::string core_frame_;  ///< 输出 TF 的子 frame。
   double tf_timeout_;  ///< 等待相机变换的最长时间，单位 s。

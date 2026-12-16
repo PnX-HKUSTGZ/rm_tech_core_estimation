@@ -51,22 +51,22 @@ std::string inputError(const KeypointModel & model, const CameraIntrinsics & cam
 
 }  // namespace
 
-PnPEstimator::PnPEstimator(KeypointModel model, CameraIntrinsics camera, PnPConfig config)
+TechCoreEstimator::TechCoreEstimator(KeypointModel model, CameraIntrinsics camera, PnPConfig config)
 : model_(std::move(model)), camera_(std::move(camera)), config_(config)
 {
 }
 
-std::optional<PnPEstimator> PnPEstimator::create(KeypointModel model, CameraIntrinsics camera,
-                                                 PnPConfig config, std::string & error)
+std::optional<TechCoreEstimator> TechCoreEstimator::create(KeypointModel model, CameraIntrinsics camera,
+                                                           PnPConfig config, std::string & error)
 {
   error = inputError(model, camera, config);
   if (!error.empty()) {
     return std::nullopt;
   }
-  return PnPEstimator(std::move(model), std::move(camera), config);
+  return TechCoreEstimator(std::move(model), std::move(camera), config);
 }
 
-PoseEstimate PnPEstimator::estimate(const Observation & observation) const
+PoseEstimate TechCoreEstimator::estimate(const Observation & observation) const
 {
   cv::setRNGSeed(0);
   PoseEstimate result;

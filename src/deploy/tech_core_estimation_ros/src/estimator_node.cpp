@@ -79,7 +79,7 @@ void EstimatorNode::onFrame(const Image::ConstSharedPtr & image, const CameraInf
       camera.distortion != calibration_->distortion) {
     calibration_ = camera;
     std::string error;
-    estimator_ = pnp::PnPEstimator::create(keypoints_, camera, config_, error);
+    estimator_ = pnp::TechCoreEstimator::create(keypoints_, camera, config_, error);
     if (!estimator_) {
       RCLCPP_ERROR(get_logger(), "Cannot create PnP estimator: %s", error.c_str());
     }

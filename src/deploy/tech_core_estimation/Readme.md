@@ -68,11 +68,11 @@ struct PoseEstimate {
   int candidate_count;                  ///< 参与排序的候选数。
 };
 
-class PnPEstimator {
+class TechCoreEstimator {
 public:
   /** @brief 创建解算器；模型点少于 4 个、配置越界或标定非法时返回 std::nullopt，并在 error 中写入原因。 */
-  static std::optional<PnPEstimator> create(KeypointModel model, CameraIntrinsics camera,
-                                            PnPConfig config, std::string & error);
+  static std::optional<TechCoreEstimator> create(KeypointModel model, CameraIntrinsics camera,
+                                                 PnPConfig config, std::string & error);
 
   /** @brief 解算一帧。@pre observation 的长度与模型点数相同。 */
   PoseEstimate estimate(const Observation & observation) const;

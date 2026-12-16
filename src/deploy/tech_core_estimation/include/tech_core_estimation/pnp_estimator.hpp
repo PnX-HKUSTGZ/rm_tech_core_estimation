@@ -69,7 +69,7 @@ struct PoseEstimate
  * @brief 由固定模型与标定解算单帧位姿。
  * @see src/deploy/tech_core_estimation/Readme.md（单帧解算流程）
  */
-class PnPEstimator
+class TechCoreEstimator
 {
 public:
   /**
@@ -80,8 +80,8 @@ public:
    * @param[out] error 失败原因；成功时清空。
    * @return 创建的解算器，输入非法时返回 std::nullopt。
    */
-  static std::optional<PnPEstimator> create(KeypointModel model, CameraIntrinsics camera,
-                                            PnPConfig config, std::string & error);
+  static std::optional<TechCoreEstimator> create(KeypointModel model, CameraIntrinsics camera,
+                                                 PnPConfig config, std::string & error);
 
   /**
    * @brief 根据一帧有效观测解算核心系在相机光学系中的位姿。
@@ -94,7 +94,7 @@ public:
 
 private:
   /** @brief 保存已经校验的模型、标定及解算参数。 */
-  PnPEstimator(KeypointModel model, CameraIntrinsics camera, PnPConfig config);
+  TechCoreEstimator(KeypointModel model, CameraIntrinsics camera, PnPConfig config);
 
   KeypointModel model_;      ///< 核心系模型，单位 m。
   CameraIntrinsics camera_;  ///< 观测使用的相机标定。

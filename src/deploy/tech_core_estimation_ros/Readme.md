@@ -5,7 +5,7 @@
 ## 数据流
 
 ```text
-Image + CameraInfo ──► TechCoreModel::infer ──► PnPEstimator::estimate ──► camera_from_core
+Image + CameraInfo ──► TechCoreModel::infer ──► TechCoreEstimator::estimate ──► camera_from_core
                                                                               │
 TF: world_from_camera（取图像时间戳）──────────────────────────────────────────┤
                                                                               ▼
@@ -13,7 +13,7 @@ TF: world_from_camera（取图像时间戳）───────────�
 ```
 
 1. 启动时加载模型，用 `model_meta.yaml` 中的几何契约构造 `KeypointModel`。
-2. 根据 `camera_info` 创建 `PnPEstimator`，所收图像的有效内参矩阵或畸变系数变化时重新创建。
+2. 根据 `camera_info` 创建 `TechCoreEstimator`，所收图像的有效内参矩阵或畸变系数变化时重新创建。
 3. 丢弃零时间戳帧。其余帧依次执行推理和解算，按图像时间戳查询 TF `world_frame ← header.frame_id`（相机光学系），合成得到世界系位姿后发布。
 4. 未检出、解算失败或 TF 超时时不发布位姿，只计入诊断统计。
 

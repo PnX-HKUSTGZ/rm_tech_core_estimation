@@ -54,7 +54,7 @@ TEST_F(PnPTest, PlanarDistortedConsensus)
   }
   auto obs = project();
   obs.pixels[6] += Eigen::Vector2d(50., -60.);
-  const auto solver = PnPEstimator::create(model, camera, {}, error);
+  const auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   const auto result = solver->estimate(obs);
   ASSERT_EQ(result.failure, PoseFailure::kNone);
@@ -72,7 +72,7 @@ TEST_F(PnPTest, FourUsableNonplanarPoints)
 {
   auto obs = project();
   obs.valid = {true, true, true, false, true, false, false, false};
-  const auto solver = PnPEstimator::create(model, camera, {}, error);
+  const auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   const auto result = solver->estimate(obs);
   ASSERT_EQ(result.failure, PoseFailure::kNone);
@@ -88,7 +88,7 @@ TEST_F(PnPTest, FourPointsWithOneOutlierLoseConsensus)
   auto obs = project();
   obs.valid = {true, true, true, true, false, false, false, false};
   obs.pixels[3] += Eigen::Vector2d(80., -60.);
-  const auto solver = PnPEstimator::create(model, camera, {}, error);
+  const auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   EXPECT_EQ(solver->estimate(obs).failure, PoseFailure::kNoConsensus);
 }
@@ -96,7 +96,7 @@ TEST_F(PnPTest, FourPointsWithOneOutlierLoseConsensus)
 TEST_F(PnPTest, RejectsDegenerateCorrespondences)
 {
   auto obs = project();
-  auto solver = PnPEstimator::create(model, camera, {}, error);
+  auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   for (auto & p : obs.pixels) {
     p.y() = 1.0;
@@ -106,7 +106,7 @@ TEST_F(PnPTest, RejectsDegenerateCorrespondences)
   for (auto & p : model.points) {
     p.y() = p.z() = 0.0;
   }
-  solver = PnPEstimator::create(model, camera, {}, error);
+  solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   EXPECT_EQ(solver->estimate(obs).failure, PoseFailure::kDegenerate);
 }
@@ -117,7 +117,7 @@ TEST_F(PnPTest, ReportsNoPositiveDepth)
   camera_from_core.translation().z() = 0.09;
   auto obs = project();
   obs.valid = {true, true, true, false, true, false, false, false};
-  const auto solver = PnPEstimator::create(model, camera, {}, error);
+  const auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   EXPECT_EQ(solver->estimate(obs).failure, PoseFailure::kNoPositiveDepth);
 }
@@ -129,7 +129,7 @@ TEST_F(PnPTest, OtherHypothesesSurviveCollapsedImageCoordinates)
   for (size_t i = 0; i < model.points.size(); ++i) {
     obs.pixels[i] = Eigen::Vector2d(320., 240.) + 0.5 * model.points[i].head<2>();
   }
-  const auto solver = PnPEstimator::create(model, camera, {}, error);
+  const auto solver = TechCoreEstimator::create(model, camera, {}, error);
   ASSERT_TRUE(solver) << error;
   const auto full = solver->estimate(obs);
   ASSERT_EQ(full.failure, PoseFailure::kNone);
@@ -142,7 +142,7 @@ TEST_F(PnPTest, AcceptsSupportedDistortionModels)
 {
   for (int n : {0, 4, 5, 8, 12, 14}) {
     camera.distortion.assign(n, 0.0);
-    const auto solver = PnPEstimator::create(model, camera, {}, error);
+    const auto solver = TechCoreEstimator::create(model, camera, {}, error);
     ASSERT_TRUE(solver) << error;
     const auto result = solver->estimate(project());
     ASSERT_EQ(result.failure, PoseFailure::kNone);
@@ -153,7 +153,7 @@ TEST_F(PnPTest, AcceptsSupportedDistortionModels)
 TEST_F(PnPTest, RejectsInvalidModelAndCalibration)
 {
   const auto invalid = [&](const KeypointModel & m, const CameraIntrinsics & c) {
-    EXPECT_FALSE(PnPEstimator::create(m, c, {}, error));
+    EXPECT_FALSE(TechCoreEstimator::create(m, c, {}, error));
     EXPECT_FALSE(error.empty());
   };
   invalid({}, camera);
@@ -182,7 +182,7 @@ TEST_F(PnPTest, RejectsInvalidModelAndCalibration)
 TEST_F(PnPTest, ValidatesSolverOptions)
 {
   const auto invalid = [&](const PnPConfig & config) {
-    EXPECT_FALSE(PnPEstimator::create(model, camera, config, error));
+    EXPECT_FALSE(TechCoreEstimator::create(model, camera, config, error));
     EXPECT_FALSE(error.empty());
   };
   PnPConfig config;
@@ -201,7 +201,7 @@ TEST_F(PnPTest, ValidatesSolverOptions)
   invalid(config);
   config.local_optimization_steps = 0;
   config.huber_refinement = false;
-  const auto solver = PnPEstimator::create(model, camera, config, error);
+  const auto solver = TechCoreEstimator::create(model, camera, config, error);
   ASSERT_TRUE(solver) << error;
   EXPECT_TRUE(error.empty());
   EXPECT_EQ(solver->estimate(project()).failure, PoseFailure::kNone);
