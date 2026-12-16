@@ -1,78 +1,92 @@
 # model_train
 
-导入名为 `tech_core_model_train`。该包训练关键点识别模型，在仿真数据上以 PnP 位姿精度评价模型，并导出部署端使用的 ONNX 模型和 `model_meta.yaml`。同时持有**模型交付契约**。
+本包将数据集清单转换为 YOLO 标签和 LiteHRNet 裁剪样本，训练网络、选择权重与门限，维护[模型交付契约](#模型交付契约)。
 
-## 职责
-
-| 负责 | 不负责 |
-|---|---|
-| 把 manifest 转换为 YOLO detect / pose 标签和 LiteHRNet 裁剪样本 | 渲染与增强（见 [data_generator](../data_generator/Readme.md)、[data_enhancement](../data_enhancement/Readme.md)） |
-| 训练 YOLO11 检测器、LiteHRNet-18/30、YOLO11-pose（对照） | 部署端推理与实车位姿解算（见 [src/deploy](../../deploy/Readme.md)） |
-| Python 参考 PnP；端到端评价、轮次与门限选择、冻结后验收 | |
-| ONNX 导出、PyTorch 与 ONNX 一致性校验，以及供部署端测试使用的金标准用例 | |
-
-## 两条识别路线
-
-| 路线 | 流程 | 定位 |
+| 识别路线 | 从原图到关键点 | 用途 |
 |---|---|---|
-| 两阶段（部署方案） | RGB → YOLO11n 检测 → 取最高分框，扩为 1.25 倍正方形 → 裁剪并缩放到 256×256 → LiteHRNet-18 → 16 张 128×128 热图 + 16 个画内 logit → 峰值与局部对数二次亚像素细化 → 逆变换回原图 | 唯一导出到部署端的路线 |
-| YOLO11-pose 直接 16 点 | RGB → YOLO11-pose | 对照基线，不导出 |
+| [两阶段](#两阶段训练) | 按 YOLO11 的最高分框裁剪，解码 LiteHRNet 输出的热图，把 16 点还原到原图 | 训练、评价和部署导出 |
+| [直接预测](#对照路线) | YOLO11-pose 一次预测目标框和 16 点 | 训练和评价对照模型 |
 
-LiteHRNet 采用 HKUST ENTERPRIZE 的 LiteHRNet 配置（MMPose 实现，带画内可见性分支），输出由原来的 12 点改为 16 点。训练时使用 Blender 真值框加尺度 / 平移抖动；推理时始终使用检测器预测的框。
+两条路线共用 [Python 参考 PnP](src/tech_core_model_train/pnp.py)，按点序配对原图观测与核心系三维点，评价核心系在相机光学系中的位姿。导出的计算图只执行网络推理。[部署端](../../deploy/Readme.md)用 C++ 解码预测、解算位姿并转换到世界系。
 
-## 使用
+## 环境与输入
+
+按[工作区安装与测试](../Readme.md#安装与测试)构建安装并设置 `EXP`。[依赖清单](pyproject.toml)固定 PyTorch 2.7.1、torchvision 0.22.1、Ultralytics 8.3.228、mmengine 0.10.7 和 mmcv-lite 2.2.0。uv 同时安装两个数据包、OpenCV、PyYAML、ONNX 与 ONNX Runtime。首次训练从 Ultralytics 和 OpenMMLab 下载 COCO 权重，缓存到输出目录同级的 `pretrained/`。
+
+除 `export` 外，各子命令都要求 `--data` 指向[数据集目录](../data_generator/Readme.md#几何与数据集格式)，`--device` 在 CUDA 可用时默认 `cuda:0`，其余环境默认 `cpu`。训练使用含 `train`、`val` 的 Blender 数据，示例接续[离线增强](../data_enhancement/Readme.md#离线增强)。
+
+## 两阶段训练
 
 ```bash
-cd src/train
-uv run python -m tech_core_model_train detect    --data ../../output/exp/train --out ../../output/exp/detect --size n --epochs 20 --imgsz 320
-uv run python -m tech_core_model_train keypoints --data ../../output/exp/train --out ../../output/exp/lite18 --variant 18 --epochs 40 --batch 16
-uv run python -m tech_core_model_train finetune  --data ../../output/exp/train --initial ../../output/exp/lite18/best.pt \
-  --dev-data ../../output/exp/dev --detector ../../output/exp/detect --out ../../output/exp/finetune --learning-rate 1e-4
-uv run python -m tech_core_model_train pose      --data ../../output/exp/train --out ../../output/exp/pose --size n   # 对照
-uv run python -m tech_core_model_train evaluate  --data ../../output/exp/accept --detector ../../output/exp/detect \
-  --keypoints ../../output/exp/finetune --out ../../output/exp/evaluation
-uv run python -m tech_core_model_train export    --detector ../../output/exp/detect --keypoints ../../output/exp/finetune \
-  --evaluation ../../output/exp/evaluation --out ../../output/exp/release --verify
+uv run --locked python -m tech_core_model_train detect --data "$EXP/train" --out "$EXP/detect"
+uv run --locked python -m tech_core_model_train keypoints --data "$EXP/train" --out "$EXP/lite18"
+uv run --locked python -m tech_core_model_train finetune --data "$EXP/train" \
+  --initial "$EXP/lite18" --dev-data "$EXP/dev" --detector "$EXP/detect" --out "$EXP/finetune"
 ```
 
-每个训练命令都在输出目录写 `experiment.yaml`，记录几何指纹、数据 manifest 的 SHA-256、超参数、种子、依赖版本和所选轮次。加载数据或权重时，若几何指纹不一致则拒绝运行。
+四个训练入口的 `--seed` 默认 `20261118`。`--epochs` 是训练轮数，`--batch` 是每批图像数。下表列出各入口的默认值。
+
+| 入口 | `--epochs` | `--batch` | 其他参数与样本 |
+|---|---|---|---|
+| `detect`、`pose` | 20 | 8 | `--size n`，可选 `n/s/m/l/x`。`--imgsz 320` 是正方形输入边长（pixel）。检测保留背景，pose 只取有框的正样本 |
+| `keypoints` | 40 | 16 | `--variant 18`，可选 18 或 30。`--learning-rate 0.001`。按 Blender val 裁剪图中的平均关键点误差选轮次 |
+| `finetune` | 30 | 16 | `--learning-rate 0.0001`。必填 `--initial` 初训权重、`--detector` 冻结检测器、`--dev-data` 独立 MuJoCo 开发集 |
+
+LiteHRNet 要求至少两条有框的 Blender 训练正样本、批量至少 2、轮数至少 1、学习率为正。训练按真值框抖动裁剪，画内可见点和遮挡点都参与热图监督。初训验证集须有裁剪图内的标注。微调启用在线光度增强，每轮用检测框在开发集上选门限，再以达标帧数、PCK 依次比较轮次。
+
+训练目录的 `experiment.yaml` 记录数据与几何摘要、种子、超参数、版本、所选轮次和权重摘要。下游参数接受实验目录或检查点文件，YOLO 目录解析到 `weights/best.pt`，LiteHRNet 目录解析到 `best.pt`。微调还会写出绑定两个检查点摘要与关键点门限的 `selection.yaml`。
+
+## 评价与导出
+
+先生成[独立验收集](../data_generator/Readme.md#验收集)。两阶段评价同时传 `--detector` 和 `--keypoints`。等比缩放后的短边须大于 0.5 pixel。检测器输入边长为 320 pixel 时，原图长短边之比须小于 640。导出还要求 `--evaluation`、原评价数据及两份训练目录中的 `experiment.yaml`。导出与 ONNX 校验均使用 CPU。
+
+```bash
+uv run --locked python -m tech_core_model_train evaluate --data "$EXP/accept" \
+  --detector "$EXP/detect" --keypoints "$EXP/finetune" --out "$EXP/evaluation" --device cpu
+uv run --locked python -m tech_core_model_train export --detector "$EXP/detect" \
+  --keypoints "$EXP/finetune" --evaluation "$EXP/evaluation" --out "$EXP/release" --verify
+```
+
+`evaluate` 的 `--selection`、`--keypoint-threshold` 和 `--dev-data` 互斥。显式 `--selection` 指向冻结文件，未指定时自动查找关键点权重旁的 `selection.yaml`。已有冻结选择时，权重摘要必须一致，禁止另传开发集，显式门限必须与冻结值相同。
+
+没有冻结文件时，可指定 `(0, 1]` 内的固定门限，或在 `--dev-data` 的 MuJoCo `regular`、`stress` 上选门限。两者均省略时使用 `--data` 中的 Blender `val`。候选值为 0.05、0.1、0.25、0.5，按达标帧数、PCK、门限值依次取大。开发集和验收集不得共用视角。
+
+## 对照路线
+
+`--pose` 与两阶段模型参数互斥。下例训练一轮，在同一 Blender 清单的 `val` 选门限，在 `test` 计分。
+
+```bash
+uv run --locked python -m tech_core_model_train pose --data "$EXP/train" --out "$EXP/pose" --epochs 1
+uv run --locked python -m tech_core_model_train evaluate --data "$EXP/train" \
+  --pose "$EXP/pose" --out "$EXP/pose-evaluation" --device cpu
+```
 
 ## 评价协议
 
-- **达标判据**：同一帧上，核心系原点的平移误差 ≤ 0.01 m，且旋转测地误差 ≤ 0.0873 rad。漏检、PnP 未解算的目标帧都计入分母。只有评价划分含负样本时才计算纯背景误检率。当前 data_generator / data_enhancement 流程只在 train 划分生成负样本，因此 test、regular、stress 的该指标为 `null`。
-- **推理不使用真值**：真值框、可见性和位姿只用于监督和外部计分。
-- **选择与验收分离**：轮次和关键点门限只能在 Blender val 或 MuJoCo 开发集上选择，先写出 `selection.yaml`，再运行测试推理。最终验收集要在模型、门限冻结之后用新种子生成（见 data_generator `--exclude`）；验收集一旦参与调参，就降级为开发集。
-- **报告内容**：检测召回 / 精确率（IoU ≥ 0.5）、PCK@5px、解算率、达标率（附 Wilson 区间）、已解算帧的平移 / 旋转误差中位数与 P95、单帧端到端耗时，以及逐帧失败分类（无框 / 有框未解算 / 已解算超差）。Blender 与 MuJoCo 的结果分开报告。
+`evaluate` 在计分前写出 `selection.yaml`，只评价 `test`、`regular`、`stress`。`frames.yaml` 保存逐帧预测、位姿和失败类别，`summary.yaml` 按渲染器和划分汇总。真值只用于监督和计分。
 
-`evaluate` 自动读取微调目录的 `selection.yaml`。对于初训模型和 `--pose` 对照模型，在 Blender 数据上评价时默认用 val 选门限；独立验收时传入此前生成的 `--selection` 或预先确定的 `--keypoint-threshold`。逐帧预测与分域汇总分别保存在 `frames.yaml` 和 `summary.yaml`。
-
-参考 PnP（`pnp.py`）按几何契约的点序对齐，用 SQPnP 和共面时的 IPPE 生成候选，再做 LM 优化。至少 5 点时还使用 RANSAC 假设、内点重拟合与 Huber 细化。解算要求至少 4 个非共线内点，每个内点的重投影误差 ≤ 3 pixel，因此恰有 4 点时须全部达标。该实现也为部署端 C++ 解算器提供数值参照。
+- 检测正确要求 IoU ≥ 0.5。召回率以目标帧为分母，精确率以全部检出为分母。纯背景误检率只统计负样本，分母为零的比率写作 `null`。示例仅在 `train` 加入负样本，验收集的纯背景误检率为 `null`。
+- PCK 的分母为可见性为 2 的点数，计入正确点要求通过有效性筛选且原图误差 ≤ 5 pixel。
+- 同一帧的核心系原点平移误差 ≤ 0.01 m 且旋转测地误差 ≤ 0.0873 rad 才达标。解算率和达标率以全部目标帧为分母，达标率附 Wilson 95% 区间。失败分类为 `no_box`、`box_unsolved`、`solved_out_of_tolerance`。
+- 平移和旋转误差的中位数与第 95 百分位只统计已解算的目标帧。`elapsed_s` 统计所有帧的识别和解算耗时（s），不含读图。
 
 ## 模型交付契约
 
-`export` 在发布目录中写出以下文件，部署端只读取这个目录：
+`export` 只接受 320 pixel 的 YOLO11n 检测器与 LiteHRNet-18。两个 ONNX 均使用 opset 17，输入名为 `rgb`，数据类型为 float32，布局为 NCHW，通道顺序为 RGB。图元数据含 `geometry_sha256`。
 
-| 文件 | 内容 |
+| 文件 | 格式 |
 |---|---|
-| `detector.onnx` | YOLO11n 检测，输入 1×3×320×320，输出未经 NMS 的候选框；单目标只取最高分候选，部署端无需 NMS |
-| `keypoints.onnx` | LiteHRNet-18，输入 1×3×256×256，输出热图 1×16×128×128 与 logit 1×16 |
-| `model_meta.yaml` | 见下表 |
-| `golden/` | 若干验收图像，以及 PyTorch 端的框、16 点像素、置信度和参考 PnP 位姿 |
+| `detector.onnx` | 输入 1×3×320×320，等比缩放、居中补灰度 114、除以 255。`candidates` 为 1×5×2100，依次为中心坐标和宽高（填充图 pixel）、得分。取最高分，门限 0.25，不做 NMS |
+| `keypoints.onnx` | 按框长边的 1.25 倍裁成正方形，输入 1×3×256×256，取值 0 至 255，图内归一化。输出 `heatmaps` 1×16×128×128、`logits` 1×16。置信度为 `sigmoid(logit) × clip(热图峰值, 0, 1)` |
+| `model_meta.yaml` | `schema_version: 1`。`geometry` 保存有序几何与摘要，`detector`、`keypoints` 保存预处理参数和冻结门限，`provenance` 保存两份实验记录的摘要、评价分域结果与导出时间 |
+| `golden/` | 从不同渲染器、划分和检出状态交替抽取至多 16 帧。`cases.yaml` 记录图像、内参、畸变、CPU PyTorch 预测、有效标记和参考 `camera_from_core`（平移单位 m），未解算的位姿为 `null` |
 
-| `model_meta.yaml` 字段 | 含义 |
-|---|---|
-| `schema_version` | 契约版本号 |
-| `geometry` | 完整几何契约（点名、分组、核心系坐标 m）及其 SHA-256 |
-| `detector` | 输入尺寸、通道顺序 RGB、letterbox 参数、归一化方式、框置信度门限 0.25 |
-| `keypoints` | 裁剪尺寸 256、扩框系数 1.25、热图尺寸 128、均值 / 标准差、冻结的关键点门限（如 0.25）、置信度计算方式（sigmoid(logit) × 热图峰值） |
-| `provenance` | 训练所用 `experiment.yaml` 的 SHA-256、验收结果摘要、导出时间 |
-
-门限随模型冻结，部署端不提供覆盖参数。`export --verify` 用 ONNX Runtime 在 `golden/` 上复算，要求关键点像素与 PyTorch 的最大偏差 < 0.5 pixel，否则导出失败。金标准图像中没有任何检出时校验失败，此时需要更长的训练。部署端用 `golden/` 做 C++ 推理和 PnP 的回归测试。
-
-## 依赖
-
-Ultralytics 8.3.228、PyTorch 2.7 + CUDA 12.8、mmengine 0.10.7、mmcv-lite 2.2.0、OpenCV、onnx / onnxruntime。
+`--verify` 默认关闭。开启后用 ONNX Runtime 回放金标准，至少一帧须有检出，检出状态须一致。框坐标逐项绝对差与逐点欧氏距离均须小于 0.5 pixel。得分、逐点置信度和门限附近的有效性比较见 [verify_release](src/tech_core_model_train/export.py)。校验通过后才发布整个目录。
 
 ## 测试
 
-`uv run pytest model_train`：覆盖标签列数与可见性编码、裁剪与逆变换的往返误差、热图解码、几何指纹不一致时的拒绝、PnP 的平面 / 非平面 / 畸变 / 离群点 / 少于 4 点用例、评价分母包含失败帧，以及在小模型上执行导出与 `--verify`。
+```bash
+uv run --locked pytest -q model_train
+```
+
+测试覆盖标签、几何摘要、裁剪和热图、两种网络深度、PnP、评价分母及 ONNX 导出回放。

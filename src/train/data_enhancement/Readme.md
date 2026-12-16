@@ -1,50 +1,38 @@
 # data_enhancement
 
-导入名为 `tech_core_data_enhancement`。该包对 data_generator 输出的训练划分做图像空间增强，生成纯背景负样本，并提供 model_train 训练时使用的在线增强函数。离线和在线两种用法共用同一套增强实现。
+本包在图像空间生成训练变体和纯背景负样本，并为 LiteHRNet 微调提供在线光度增强。离线变体沿用原始三维几何和点序。几何契约未定义镜像后的点名置换，增强操作不含镜像翻转。
 
-## 职责
+[生成器](../data_generator/Readme.md)控制渲染时的光照和材质。[训练包](../model_train/Readme.md#两阶段训练)在微调时对真值框施加抖动，裁剪图像后调用在线增强并生成监督热图。在线增强只作用于裁剪图，不写回数据集。
 
-| 负责 | 不负责 |
-|---|---|
-| 几何增强：缩放、平移，同时更新关键点像素、包围框和 K | 渲染时的光照与材质随机化（见 [data_generator](../data_generator/Readme.md)） |
-| 光度增强：亮度 / 对比度、Gamma、色调、渐变照明 | 改变真值位姿或几何契约 |
-| 退化增强：噪声、模糊、JPEG 压缩、局部遮挡 | 训练 ROI 抖动、热图生成（见 [model_train](../model_train/Readme.md)） |
-| 背景替换（程序纹理）、纯背景负样本 | |
+依赖生成器、NumPy、OpenCV 和 PyYAML，按[工作区安装与测试](../Readme.md#安装与测试)构建安装并设置 `EXP`。
 
-不做镜像翻转，因为 16 点的语义没有定义左右镜像下的点名置换。
+## 离线增强
 
-## 规则
-
-- 只增强 `split == "train"` 的记录。val / test / MuJoCo 数据原样保留，作为评价基准。
-- 增强副本继承原记录的 `source_view` 和 `split`，因此同源图像不会跨越划分。
-- 遮挡点和从原图外移入画面的投影点都标为 `visibility = 1`。移出画面或坐标为 `null` 的点标为 `0`。`camera_from_core` 保持不变。
-- 每条输出记录在 `augmentation` 中写明所用操作和参数，在 `source` 中记录原记录 ID，以便复现。
-- 负样本标记为 `negative: true`，`pixels` / `bbox_xyxy` 为 `null`。负样本只用于检测器训练和误检统计，不参与关键点训练。
-
-## 使用
-
-离线增强，输出新的数据目录：
+`--data` 指向带图像和掩膜的[生成器数据集](../data_generator/Readme.md#几何与数据集格式)。`--out` 写出相同格式的完整数据集。
 
 ```bash
-cd src/train
-uv run python -m tech_core_data_enhancement --data ../../output/exp/raw --out ../../output/exp/train \
-  --copies 1 --negatives 0.05 --policy standard --seed 20261118
+uv run --locked python -m tech_core_data_enhancement --data "$EXP/raw" --out "$EXP/train"
 ```
 
-`--copies N` 表示每条训练记录保留原图，并额外生成 N 张增强图；`--negatives` 为负样本数量占目标图数量的比例；`--policy` 取 `standard`（几何 + 光度 + 退化）或 `none`（只复制原图并加入负样本）。
+| 参数 | 默认值 | 含义 |
+|---|---|---|
+| `--policy` | `standard` | `standard` 生成变体，`none` 将变体数置零。两种策略都按比例增加负样本 |
+| `--copies` | `1` | 每条 `train` 目标记录额外生成的变体数，非负整数 |
+| `--negatives` | `0.05` | 新背景数与输出训练目标数的比值，使用有限非负数 |
+| `--seed` | `20261118` | 非负整数，控制变体和背景的种子序列 |
 
-在线增强，由 model_train 的 DataLoader 调用：
+新背景数为 `round(比例 × 输出训练目标数)`，恰好居中的数取偶数。示例的 64 张训练原图得到 128 张训练目标图和 6 张背景图。原始记录全部保留，其他划分与已有负样本不生成变体。同一文件系统内原图和掩膜使用硬链接，原地修改这些文件也会改变源数据。跨挂载点返回 `EXDEV` 时逐字节复制，其他链接错误直接上报。
 
-```python
-from tech_core_data_enhancement import photometric
+变体通过等比缩放和平移同步更新相机内参、关键点和包围框（pixel），将背景替换为程序生成的纹理并施加随机遮挡与光度增强。`camera_from_core`、`source_view` 和 `split` 不变。移入画面的原图外投影和被遮挡点标为 1，移出画面或无投影的点标为 0。合成遮挡保留目标轮廓。
 
-rgb = photometric(rgb, rng)  # uint8 H×W×3 RGB → 同尺寸；不改变几何
+`generator.enhancement` 保存运行参数。派生记录的 `source` 指向原记录 ID，`augmentation` 记录种子与操作参数。背景记录使用 `negative: true` 和全零掩膜，位姿、点、可见性、框、灯效、阵营、时刻和外观均为 `null`，保留来源视角和相机标定。
+
+## 在线增强与测试
+
+[photometric](src/tech_core_data_enhancement/photometric.py) 接收 `uint8` 的 H×W×3 RGB 图和 NumPy 随机数生成器，返回同尺寸的新图，不改变投影。离线变体与在线调用共用曝光、颜色、渐变照明、噪声、模糊和 JPEG 压缩逻辑。
+
+```bash
+uv run --locked pytest -q data_enhancement
 ```
 
-## 调整增强策略
-
-修改增强策略时，固定检测器、开发集和训练预算，只改变增强这一个因素做对照；数据量、视角范围与增强同时改变时，收益无法归因于某一种增强。
-
-## 测试
-
-`uv run pytest data_enhancement`：覆盖仿射变换后关键点与 K 的一致性（重投影误差 < 1e-6 pixel）、遮挡和出界时可见性的改写、来源分组不跨划分、负样本字段，以及相同种子的可复现性。
+测试覆盖仿射重投影、出界与遮挡、来源和划分、负样本计数、跨文件系统复制及按种子复现。

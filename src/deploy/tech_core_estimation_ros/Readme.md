@@ -1,65 +1,50 @@
 # tech_core_estimation_ros
 
-把 [tech_core_estimation_model](../tech_core_estimation_model/Readme.md) 和 [tech_core_estimation](../tech_core_estimation/Readme.md) 封装为 ROS 2 节点。节点订阅相机图像和标定，输出科技核心在世界系中的位姿。节点只做消息转换和转发，不重复实现模型或解算逻辑。
+ROS 2 组件 `tech_core_estimation_ros::EstimatorNode` 同步相机图像和标定，调用推理库与解算库，发布单帧世界系位姿、调试图和诊断。相机驱动提供原图和标定，TF 树提供相机光学系在世界系中的位姿。
 
 ## 数据流
 
-```text
-Image + CameraInfo ──► TechCoreModel::infer ──► TechCoreEstimator::estimate ──► camera_from_core
-                                                                              │
-TF: world_from_camera（取图像时间戳）──────────────────────────────────────────┤
-                                                                              ▼
-                                         world_from_core = world_from_camera · camera_from_core
-```
+1. 节点启动时加载 [TechCoreModel](../tech_core_estimation_model/Readme.md)，按发布目录中的点序取出核心系三维点。`start_estimation_init` 决定启动时是否订阅相机数据。
+2. 同步消息通过时间戳和畸变模型检查后，节点用三维点和首份标定创建 [TechCoreEstimator](../tech_core_estimation/Readme.md)。换算后的内参或畸变系数改变时重新创建。
+3. 模型库处理原图。检出目标后，节点按原顺序把像素坐标和有效标记传给解算器。解算器使用畸变系数求得 `camera_from_core`。
+4. 解算成功后，节点按图像时间戳查询 `world_from_camera`，合成并发布 `world_from_core = world_from_camera · camera_from_core`。
 
-1. 启动时加载模型，用 `model_meta.yaml` 中的几何契约构造 `KeypointModel`。
-2. 根据 `camera_info` 创建 `TechCoreEstimator`，所收图像的有效内参矩阵或畸变系数变化时重新创建。
-3. 丢弃零时间戳帧。其余帧依次执行推理和解算，按图像时间戳查询 TF `world_frame ← header.frame_id`（相机光学系），合成得到世界系位姿后发布。
-4. 未检出、解算失败或 TF 超时时不发布位姿，只计入诊断统计。
+## 构建与启动
 
-图像直接以原始（带畸变）形式输入模型，畸变由解算阶段处理。模型是在无畸变的仿真图像上训练的，真实镜头畸变对识别的影响尚未验证。
-
-## 话题与 TF
-
-| 名称 | 类型 | 方向 | 说明 |
-|---|---|---|---|
-| `image` | `sensor_msgs/Image` | 订阅 | `bgr8` 或 `rgb8`，通过 `image_transport::CameraSubscriber` 与 `camera_info` 同步 |
-| `camera_info` | `sensor_msgs/CameraInfo` | 订阅 | `frame_id` 为相机光学系。由全分辨率 K、ROI 偏移与 binning 换算所收原图的焦距和主点（pixel），D 沿用原始 OpenCV 畸变系数 |
-| `~/core_pose` | `geometry_msgs/PoseStamped` | 发布 | 核心系在世界系中的位姿，平移单位 m，时间戳与图像相同 |
-| `~/debug_image` | `sensor_msgs/Image` | 发布 | 检测框、关键点与重投影模型叠加图；仅在有订阅者时生成 |
-| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | 发布 | 帧率、各类失败计数（含零时间戳帧 `invalid_stamp`）、推理与解算耗时（s） |
-| TF `world_frame → core_frame` | — | 发布 | 仅当 `publish_tf` 为真时发布 |
-
-## 参数
-
-| 参数 | 默认值 | 说明 |
-|---|---|---|
-| `model_dir` | 无（必填） | model_train 导出的发布目录 |
-| `backend` | `openvino` | 推理后端，目前仅支持 `openvino` |
-| `device` | `CPU` | OpenVINO 设备名 |
-| `world_frame` | `base_link` | 世界系的 frame 名，即机械臂基座系 |
-| `core_frame` | `tech_core` | 核心系的 frame 名 |
-| `publish_tf` | `true` | 是否发布 TF |
-| `tf_timeout` | `0.05` | TF 查询超时，单位 s |
-| `pnp.reprojection_threshold` 等 | 同 `PnPConfig` | 直接传入 `PnPConfig`，由 `create` 校验 |
-
-框门限和关键点门限随模型冻结，不作为节点参数。参数示例见 `config/tech_core_estimation.yaml`。
-
-## 使用
+按[部署端安装与构建](../Readme.md#安装与构建)编译两个库和节点。rosdep 安装 [package.xml](package.xml) 中的 `generate_parameter_library`、组件、图像传输、消息转换、TF、诊断及 launch 测试依赖。按[模型回放](../Readme.md#模型回放)设置 `MODEL_DIR`，在仓库根目录运行下列命令。正常推理无需 `golden/`。
 
 ```bash
 ros2 launch tech_core_estimation_ros tech_core_estimation.launch.py \
-  model_dir:=/path/to/release image:=/camera/image_raw camera_info:=/camera/camera_info
+  model_dir:="$MODEL_DIR" image:=/camera/image_raw camera_info:=/camera/camera_info
 ```
 
-节点以 `rclcpp_components` 组件形式实现（`tech_core_estimation_ros::EstimatorNode`），可以与相机驱动放在同一容器中，实现进程内零拷贝传图；同时提供独立可执行文件 `tech_core_estimation_node`。
+[启动文件](launch/tech_core_estimation.launch.py)运行独立可执行文件 `tech_core_estimation_node`，节点名为 `tech_core_estimation`。它加载[运行配置](config/tech_core_estimation.yaml)，接收 `model_dir` 和两个话题重映射参数 `image`、`camera_info`，后两者默认与参数同名。
+
+## 话题与坐标系
+
+| 默认话题 | 方向和类型 | 数据约定 |
+|---|---|---|
+| `~/enable_estimation` | 订阅 `std_msgs/msg/Bool` | `true` 开始识别，`false` 停止识别。QoS 为 reliable、transient_local、深度 1 |
+| `image` | 订阅 `sensor_msgs/msg/Image` | 非空 `bgr8` 或 `rgb8` 原图，`header.frame_id` 为相机光学系，时间戳非零 |
+| `camera_info` | 订阅 `sensor_msgs/msg/CameraInfo` | 与图像时间戳、光学系和有效分辨率一致。`k` 为全分辨率针孔内参，`d` 为 OpenCV 畸变系数 |
+| `~/core_pose` | 发布 `geometry_msgs/msg/PoseStamped` | 核心系在世界系中的位姿，平移单位 m，时间戳沿用图像 |
+| `~/debug_image` | 发布 `sensor_msgs/msg/Image` | 有订阅者时在 BGR8 副本上绘制检测框、有效点和解算成功后的模型重投影 |
+| `/diagnostics` | 发布 `diagnostic_msgs/msg/DiagnosticArray` | `Pose estimation` 报告识别状态 `estimating`、同步帧率（Hz）、累计发布和失败计数、最近的推理与解算耗时（s） |
+
+控制发布者使用同一 QoS 并保持在线，后启动的节点就能收到最近一条指令。停止识别时，节点注销 `image` 和 `camera_info` 订阅，保留已加载的模型。此时节点不解码图像、不运行推理和 PnP，也不发布位姿、TF 和调试图。重新开始识别时重建两项订阅。重复指令不改变订阅。
+
+`image_transport` 使用 raw 传输和传感器数据 QoS。畸变模型接受空字符串、`plumb_bob`、`rational_polynomial`。主点、焦距和 ROI 偏移以 pixel 为单位。主点先减去 ROI 偏移，再与焦距一起除以各轴的像素合并因子，因子 0 按 1 处理。
+
+TF 树须能在采集时刻从图像的相机光学系变换到 `world_frame`。零时间戳、标定被拒绝、图像转换报错、未检出、解算未通过或 TF 查询异常时，该帧不发布位姿和 TF。
+
+停止识别时诊断为 `OK`。识别期间按诊断周期统计，无同步输入为 `STALE`，有输入但无位姿为 `WARN`，有位姿为 `OK`。
+
+## 启动参数
+
+唯一必填项为模型发布目录 `model_dir`。参数说明、默认值和取值约束见 [estimator_parameters.yaml](src/estimator_parameters.yaml)。
 
 ## 测试
 
-- launch_testing：发布 `golden/` 中的图像、对应 CameraInfo 和静态 TF，检查 `~/core_pose` 与金标准位姿的差异小于 1e-3 m 和 1e-3 rad。
-- 消息转换：CameraInfo → `CameraIntrinsics`，`rgb8` / `bgr8` 编码，世界系位姿合成。
-- 失败路径：零时间戳（`invalid_stamp`）、缺少 TF 或无目标时不发布位姿，相应诊断计数增加。
+[默认测试](../Readme.md#测试)覆盖启动时拒绝非法解算参数、标定换算、编码、点序、位姿合成和调试图。
 
-## 依赖
-
-`package.xml`：`rclcpp`、`rclcpp_components`、`sensor_msgs`、`geometry_msgs`、`diagnostic_updater`、`tf2_ros`、`tf2_eigen`、`cv_bridge`、`image_transport`、`tech_core_estimation_model`、`tech_core_estimation`。
+[模型回放](../Readme.md#模型回放)用同一可解帧检查初始停用、开始识别、再次停用时的相机订阅、诊断、位姿和 TF。回放样本须含可解帧，且模型须把全黑图判为无目标。逐帧测试检查位姿和 TF，平移差小于 1e-3 m、旋转差小于 1e-3 rad，并检查零时间戳、TF 不连通、无效标定及恢复后的诊断和输出。

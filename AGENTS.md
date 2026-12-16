@@ -18,6 +18,11 @@
 
 - 公共头文件中尽可能不使用异常进行错误传递
 
+### ROS 2 参数
+
+- 所有 ROS 2 参数在 YAML 中定义，使用 `generate_parameter_library` 生成声明和读取接口，禁止手写 `declare_parameter`。
+- 仅由参数值决定的约束写在 `validation` 中。节点不重复校验，只检查模型加载、设备访问等依赖外部状态的条件。
+
 ### 依赖文件 package.xml
 
 - 只有对于仓库中已有的packages的依赖或者能够通过 rosdep 完成依赖自动安装的才能写入 package.xml。否则应该只在对应仓库的 Readme 中声明有这个依赖并且提供安装方式。

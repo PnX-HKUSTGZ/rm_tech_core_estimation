@@ -1,80 +1,98 @@
 # data_generator
 
-导入名为 `tech_core_data_generator`。该包使用 Blender Cycles 与 MuJoCo 渲染科技核心，生成带完整真值的图像，并写出符合数据集契约的目录。同时持有整个仓库的**几何契约**和**数据集契约**。
+本包维护[几何与数据集格式](#几何与数据集格式)，按采样视角渲染静止的科技核心，生成 RGB 原图、目标掩膜、相机标定、位姿与关键点真值。灯效随状态和时刻变化，角度指示只改变灯条显示，标识板保持初始位姿。
 
-## 职责
+Blender Cycles 生成训练、验证和测试图，支持渲染时的光照与材质随机化。MuJoCo 生成独立的开发集和验收集，不接受外观覆盖参数。渲染后，[data_enhancement](../data_enhancement/Readme.md) 负责离线增强和纯背景负样本，[model_train](../model_train/Readme.md) 生成模型专用标签。
 
-| 负责 | 不负责 |
-|---|---|
-| 科技核心网格、灯效状态（9 种状态 × 红/蓝）、相机内参与视角采样 | 图像空间增强、负样本（见 [data_enhancement](../data_enhancement/Readme.md)） |
-| 渲染时的外观域随机化：光源、世界光、曝光、材质、发光强度、色调映射 | YOLO / 热图等模型专用标签（见 [model_train](../model_train/Readme.md)） |
-| 真值：RGB、目标掩膜、`camera_from_core`、16 点像素坐标、可见性 | 位姿解算与评价 |
-| 按来源视角划分 train / val / test；用独立种子生成 MuJoCo 开发集与验收集 | 装配动力学、能量单元、marker 运动 |
-| 几何契约 `keypoints.yaml` 和几何指纹 | |
+## 渲染环境
 
-两种渲染器的分工：Blender 生成全部训练图和 Blender 验证 / 测试图；MuJoCo 只生成跨渲染器的开发集和验收集，**不进入梯度训练**，并且拒绝外观随机化参数。
+按[工作区安装与测试](../Readme.md#安装与测试)构建安装 NumPy、Pillow、MuJoCo、PyYAML 和本包，并设置 `EXP`。网格和 MJCF 位于[模型目录](src/tech_core_data_generator/models/tech_core/SOURCE.md)。在 Linux 上解压 [Blender 的官方发行包](https://docs.blender.org/manual/en/latest/getting_started/installing/linux.html)，将可执行文件的路径写入 `BLENDER_EXECUTABLE`，或把所在目录加入 `PATH`。示例使用 Blender 4.5.3 LTS，工作进程使用 CPU 和 4 个线程。
 
-## 几何契约
-
-`tech_core_data_generator/keypoints.yaml` 是 16 个关键点的唯一来源，profile 为 `shell5_rule_lengths_model_reference_v2`：
-
-| 序号 | 分组 | 点 |
-|---|---|---|
-| 0–4 | shell | 上部折线 3 点、两侧 0.074 m 竖段的下端 |
-| 5–14 | marker | 静止初态 marker 的 10 个角点 |
-| 15 | pillar | 中心轴与可见端盖表面的交点 |
-
-坐标单位为 m，位于核心系。目前使用的是模型原点，与规则 E 点的偏差尚未经过实物标定。
-
-`geometry_contract()` 返回 profile、点名、点序、分组和坐标；`geometry_sha256()` 返回它的指纹。其他模块只能通过这两个函数读取几何，不得复制坐标。修改点集或坐标会改变指纹，旧数据和旧权重随之失效，需要重新生成和训练。
-
-## 数据集契约
-
-每个数据目录包含 `manifest.yaml`、`images/`、`masks/`。只有生成全部完成后才会写出 `manifest.yaml`；生成过程中以 YAML 多文档（`---` 分隔）逐条追加 `records.partial.yaml`，中断后的部分结果不能当作数据集使用。
-
-顶层字段：`schema_version`、`geometry`（几何契约及其指纹）、`generator`（包版本、命令行参数、种子、Blender 版本）、`records`。
-
-| record 字段 | 含义 |
-|---|---|
-| `id`、`split`、`source_view` | 记录 ID；数据划分；来源视角 ID。同一来源视角的所有记录必须属于同一划分 |
-| `renderer` | `blender` 或 `mujoco` |
-| `image`、`mask` | 相对路径；RGB 为 8 位 PNG，掩膜为目标轮廓 |
-| `width`、`height`、`camera_matrix`、`distortion` | 图像尺寸与内参（pixel）；仿真无畸变 |
-| `camera_from_core` | 4×4 矩阵，表示核心系在相机光学系中的位姿，平移单位 m |
-| `pixels`、`visibility` | 16×2 原图像素坐标（相机背后的点为 `null`）；可见性 0 = 出界，1 = 遮挡，2 = 可见 |
-| `bbox_xyxy` | 由掩膜和有效点得到的包围框；负样本为 `null` |
-| `light_state`、`team`、`time` | 灯效状态、阵营、灯效时刻（s） |
-| `appearance` | 渲染外观参数；`null` 表示默认外观 |
-| `augmentation`、`source`、`negative` | 由 data_enhancement 填写：增强参数、原记录 ID、是否为负样本；原始渲染为 `null` / `null` / `false` |
-
-data_enhancement 输出的目录沿用同一 schema。
-
-## 使用
+## 训练图与开发集
 
 ```bash
-cd src/train
-# Blender 训练 / 验证 / 测试，带外观域随机化
-uv run python -m tech_core_data_generator blender --out ../../output/exp/raw \
-  --train 1024 --val 96 --test 64 --width 320 --height 240 --samples 8 --seed 2026111804
-# MuJoCo 开发集或验收集（每次使用新种子）
-uv run python -m tech_core_data_generator mujoco --out ../../output/exp/dev \
-  --regular 160 --stress 64 --seed 2026111802 --exclude ../../output/exp/raw
-# 单帧预览，叠加关键点
-uv run python -m tech_core_data_generator preview --backend blender --state ready --team red --out ../../output/preview
+uv run --locked python -m tech_core_data_generator blender \
+  --out "$EXP/raw" --train 64 --val 8 --test 8 --samples 2
+uv run --locked python -m tech_core_data_generator mujoco \
+  --out "$EXP/dev" --regular 8 --stress 4 --exclude "$EXP/raw"
 ```
 
-`blender --appearance random` 为默认策略；`--appearance default` 使用固定的参考场景外观。
+`--width`、`--height` 默认 320、240 pixel，`--fovy` 默认 π/3 rad。针孔模型要求正整数尺寸和 `0 < fovy < π`。Blender 4.5.3 的两边尺寸各限于 4 至 65536 pixel，垂直视场角受镜头焦距下限约束，须满足 `fovy ≤ 2 atan(12)` rad。各划分的视角数和随机种子为非负整数，每次生成至少一帧。
 
-`--exclude` 指定已有数据目录，新生成的相机位姿不得与其重复，保证验收集是真正的留出集。默认相机为 320×240、垂直视场 1.047 rad；视角以 E 点为中心按球坐标采样，范围如下：
+| 子命令 | 参数与默认值 | 用途 |
+|---|---|---|
+| `blender` | `--train 1024`、`--val 96`、`--test 64`、`--seed 2026111804` | 各划分的独立视角数和随机种子 |
+| `blender` | `--appearance random` | `random` 随机化光照、曝光、材质和色调映射，`default` 使用固定影棚 |
+| `blender`、`preview` | `--samples 8` | Cycles 每像素采样数，正整数，只对 Blender 生效 |
+| `mujoco` | `--regular 160`、`--stress 64`、`--seed 2026111802` | 常规、边界视角数和随机种子 |
+| `mujoco` | `--exclude` 默认无目录 | 接收一个或多个数据集目录，排除其中所有目标帧的位姿。比较时把 `camera_from_core` 的元素舍入到小数点后 12 位 |
 
-| 分布 | 距离 r | 方位角 | 仰角 |
-|---|---|---|---|
-| 常规 | 0.45–1.0 m | ±0.96 rad | −0.35–0.61 rad |
-| 边界 | 0.2–1.0 m | ±1.57 rad | ±1.05 rad |
-| 训练（Blender） | 85%：0.4–1.0 m；15%：0.25–1.0 m | 85%：±1.13 rad；15%：±1.40 rad | 85%：−0.52–0.79 rad；15%：±0.96 rad |
+## 验收集
 
-这是实验采用的采样分布，并不覆盖全部比赛情形。
+[微调](../model_train/Readme.md#两阶段训练)选定权重与门限后，用新种子并排除训练和开发视角，生成独立的评价输入。
+
+```bash
+uv run --locked python -m tech_core_data_generator mujoco \
+  --out "$EXP/accept" --regular 8 --stress 4 --seed 2026111803 --exclude "$EXP/raw" "$EXP/dev"
+```
+
+## 单帧预览
+
+```bash
+uv run --locked python -m tech_core_data_generator preview --out "$EXP/preview"
+```
+
+输出原图 `frame.png` 和标注图 `overlay.png`。绿色圆环表示可见点，紫色叉表示遮挡点。`--backend` 默认为 `mujoco`，也接受 `blender`。
+
+| 参数 | 默认值与约定 |
+|---|---|
+| `--r`、`--target` | 光心到核心系原点的距离 `0.8` m，须为正。注视点为核心系中的 `(-0.112, 0, 0.2046324834)` m，不能与光心重合 |
+| `--theta`、`--alpha`、`--roll` | 均为 0 rad，依次为核心系内绕 +Z 从 +X 向 +Y 的方位角、相对 XY 平面的仰角和绕光轴的滚转角 |
+| `--state`、`--team`、`--time` | 默认 `ready`、`red`、`0` s。九种灯效与红蓝阵营见 [LightState 和 Team](src/tech_core_data_generator/lighting.py)，时刻为有限非负数 |
+| `--target-angle`、`--current-angle` | 默认均为 0 rad，绕核心系 +X，显示范围为 [−π/2, π/2] rad。`step5_rotating` 使用两者，`step5_complete` 只使用目标角 |
+
+Python 调用使用 [TechCoreSimulator](src/tech_core_data_generator/simulator.py) 上下文管理器。`render` 接收 [Viewpoint](src/tech_core_data_generator/camera.py)，默认灯效为 `idle`，返回的 [Frame](src/tech_core_data_generator/frame.py) 还包含相机光学系深度（m，背景为 0）。
+
+## 视角采样
+
+[采样器](src/tech_core_data_generator/camera.py)对下表各区间均匀采样。Blender 三个划分共用两行混合分布。注视点的核心系 X 坐标固定为 −0.112 m。
+
+| 分布 | 距离（m） | 方位角（rad） | 仰角（rad） | 滚转角（rad） | 注视点 Y、Z（m） |
+|---|---|---|---|---|---|
+| Blender 85% | 0.4 到 1 | ±1.13 | −0.52 到 0.79 | ±π/12 | ±0.03、0.17 到 0.24 |
+| Blender 15% | 0.25 到 1 | ±1.40 | ±0.96 | ±π/12 | ±0.03、0.17 到 0.24 |
+| MuJoCo `regular` | 0.45 到 1 | ±0.96 | −0.35 到 0.61 | ±π/18 | ±0.025、0.18 到 0.23 |
+| MuJoCo `stress` | 0.2 到 1 | ±1.57 | ±1.05 | ±π/18 | ±0.025、0.18 到 0.23 |
+
+## 几何与数据集格式
+
+[keypoints.yaml](src/tech_core_data_generator/keypoints.yaml) 定义核心系中的 16 个三维点（m）。下标从 0 开始，贯穿投影标注、网络输出和 PnP 对应点。
+
+| 下标 | 分组 | 几何位置 |
+|---|---|---|
+| 0–4 | `shell` | 外壳上部折线的三个顶点和两侧竖段的下端 |
+| 5–14 | `marker` | 初始位姿下标识板上的十个角点 |
+| 15 | `pillar` | 装配柱中心轴与可见端面的交点 |
+
+[geometry_contract 和 geometry_sha256](src/tech_core_data_generator/geometry.py) 提供 `profile`、`names`、`groups`、`points_m` 和规范化摘要。[load_manifest](src/tech_core_data_generator/dataset.py) 核对[几何指纹](../../../Readme.md#几何指纹核对)，并拒绝跨划分复用的 `source_view`。
+
+生成时逐条追加 YAML 多文档日志 `records.partial.yaml`。全部完成后才发布 `manifest.yaml`，顶层为 `schema_version: 1`、`geometry`、`generator` 和 `records`。`generator` 保存包版本 `version`、命令行 `argv`、`seed` 和 `blender_version`，使用 MuJoCo 时 `blender_version` 为 `null`。
+
+| 原始记录字段 | 数据格式 |
+|---|---|
+| `id`、`source_view`、`split`、`renderer` | 记录名在清单内唯一，原始记录的 `source_view` 与 `id` 相同。`blender` 使用 `train`、`val`、`test`，`mujoco` 使用 `regular`、`stress` |
+| `image`、`mask` | 相对数据集根目录的 `images/`、`masks/` 下的 PNG。RGB8 原图，掩膜背景 0、目标 255 |
+| `width`、`height`、`camera_matrix`、`distortion` | 图像宽高（pixel）、3×3 内参（焦距、主点单位 pixel），原始畸变为 5 个零 |
+| `camera_from_core` | 4×4 齐次矩阵，核心系在相机光学系中的位姿，平移单位 m |
+| `pixels`、`visibility` | 16 个有序原图坐标对（pixel），非正深度为 `null`。0 表示出界或超出裁剪深度，1 表示遮挡，2 表示可见 |
+| `bbox_xyxy` | 轮廓与画内标注的外接框 `[左, 上, 右, 下]`（pixel），右、下界不含。两者均为空时为 `null` |
+| `light_state`、`team`、`time`、`appearance` | 灯效、阵营、绝对时刻（s）和 Blender 外观覆盖参数。固定影棚及 MuJoCo 的外观字段为 `null` |
+| `augmentation`、`source`、`negative` | 原始帧依次为 `null`、`null`、`false`，派生记录见[离线增强](../data_enhancement/Readme.md#离线增强) |
 
 ## 测试
 
-`uv run pytest data_generator`：覆盖灯效状态与频率边界、关键点坐标与指纹、视角采样的可复现性、可见性与遮挡判定、manifest 的划分约束，以及两种后端的轮廓和深度对齐。未安装 Blender 时 Blender 用例显式 skip。
+```bash
+uv run --locked pytest -q data_generator
+```
+
+用例覆盖几何指纹、采样、灯效、投影与遮挡、清单约束及两种渲染器的轮廓和深度。找不到 Blender 可执行文件时，依赖它的用例标记为跳过。

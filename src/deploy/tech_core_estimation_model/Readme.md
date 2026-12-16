@@ -1,71 +1,27 @@
 # tech_core_estimation_model
 
-该库封装两阶段关键点模型的全部推理细节。调用方传入一张 BGR 图像，得到原图坐标下的检测框、16 个关键点的像素坐标、置信度以及有效标记。库内部完成预处理、两次推理、热图解码和坐标还原，调用方无需了解 YOLO、LiteHRNet 或推理后端。
+`TechCoreModel` 用 OpenVINO 执行单目标检测和关键点推理。模型库先等比缩放并填充原图，取最高分候选框。检出目标后再从原图裁剪正方形区域，解码热图并将 16 个关键点还原到原图坐标（pixel）。
 
-## 职责
+框和关键点门限由[训练包](../../train/model_train/Readme.md#模型交付契约)随模型冻结。模型库应用门限，输出检测框、关键点、置信度和有效标记。[解算库](../tech_core_estimation/Readme.md)处理相机畸变和位姿解算，[ROS 2 节点](../tech_core_estimation_ros/Readme.md)处理消息和 TF。
 
-| 负责 | 不负责 |
-|---|---|
-| 读取并校验发布目录（`detector.onnx`、`keypoints.onnx`、`model_meta.yaml`） | 位姿解算、相机畸变处理（见 [tech_core_estimation](../tech_core_estimation/Readme.md)） |
-| 检测：letterbox、推理、取最高分候选框（单目标，不做 NMS） | ROS 消息与参数（见 [tech_core_estimation_ros](../tech_core_estimation_ros/Readme.md)） |
-| 关键点：1.25 倍正方形裁剪到 256×256、推理、亚像素热图解码、逆变换回原图 | 训练与门限选择 |
-| 应用随模型冻结的框门限和关键点门限，给出逐点有效标记 | |
-| OpenVINO 推理 | |
+## 安装 OpenVINO
 
-预处理、解码和门限的参数全部从 `model_meta.yaml` 读取，与 model_train 中 PyTorch 端的实现逐项对应；库内不提供覆盖这些参数的接口。
+在 Ubuntu 24.04 上按 [Intel 的 APT 安装说明](https://docs.openvino.ai/2026/get-started/install-openvino/install-openvino-apt.html)导入签名密钥，添加 `ubuntu24` 软件源，更新软件包索引并安装 `openvino`。构建需要 C++ Runtime 的 CMake 配置，运行需要 ONNX 前端和所选设备的插件。OpenVINO 由 Intel 软件源提供，不在 `package.xml` 中。
 
-## 接口
+OpenCV 的 core、imgproc、imgcodecs、dnn 模块、yaml-cpp 和测试用 GTest 由[部署端安装与构建](../Readme.md#安装与构建)步骤安装。共享库的 CMake 导入目标为 `tech_core_estimation_model::tech_core_estimation_model`。
 
-```cpp
-namespace tech_core_estimation_model {
+## 调用
 
-/** @brief 推理后端。 */
-enum class Backend { kOpenVino };
+将两个 ONNX 与 `model_meta.yaml` 成套放置。`TechCoreModel::load` [核对几何指纹](../../../Readme.md#几何指纹核对)，按 FP32 精度提示编译，并在发布目录下写入 `cache/openvino/`。运行账户需要该缓存的创建和写入权限。加载返回空指针时从 `error` 读取原因。
 
-/** @brief 模型加载选项。 */
-struct ModelOptions {
-  std::string model_dir;                 ///< model_train 导出的发布目录。
-  Backend backend = Backend::kOpenVino;  ///< 推理后端。
-  std::string device = "CPU";            ///< OpenVINO 设备名（"CPU"/"GPU"/"AUTO"）。
-};
+每个推理线程使用独立实例。向 `infer` 传入非空 BGR8 图像，库内转换为 RGB。`detected` 为真时，按 `geometry()` 中的顺序把原图观测与核心系三维点（m）配对。加载选项、字段和有效条件见 [tech_core_model.hpp](include/tech_core_estimation_model/tech_core_model.hpp)。
 
-/** @brief 单帧推理结果，坐标均在输入原图中。 */
-struct ModelOutput {
-  bool detected;                                   ///< 是否检出目标；为 false 时其余字段无意义。
-  cv::Rect2d box;                                  ///< 检测框，单位 pixel。
-  double score;                                    ///< 检测置信度，范围 [0, 1]。
-  std::array<cv::Point2d, kKeypointCount> pixels;  ///< 16 点像素坐标，单位 pixel，顺序同 model_meta.yaml。
-  std::array<double, kKeypointCount> confidence;   ///< 逐点置信度，范围 [0, 1]。
-  std::array<bool, kKeypointCount> valid;          ///< 置信度不低于关键点门限、坐标有限且位于图内。
-};
+## 基准与测试
 
-class TechCoreModel {
-public:
-  /** @brief 加载模型；失败时返回 nullptr，并在 error 中写入原因。 */
-  static std::unique_ptr<TechCoreModel> load(const ModelOptions & options, std::string & error);
+构建后按[模型回放](../Readme.md#模型回放)设置 `MODEL_DIR`。基准程序将金标准图读入内存，全部预热一遍，再逐帧计时一遍。`--device` 默认 `CPU`，`--backend` 只接受 `openvino`。输出帧数、耗时中位数 `median_s` 和第 95 百分位 `p95_s`，单位 s。
 
-  /** @brief 对一帧 BGR8 图像推理。@note 非线程安全，每个线程使用独立实例。 */
-  ModelOutput infer(const cv::Mat & bgr);
-
-  /** @brief 发布目录中的几何契约：点名、核心系坐标（m）及其 SHA-256。 */
-  const Geometry & geometry() const;
-};
-
-}  // namespace tech_core_estimation_model
+```bash
+ros2 run tech_core_estimation_model tech_core_model_benchmark "$MODEL_DIR" --device CPU --backend openvino
 ```
 
-输入 BGR8，与 OpenCV 和 ROS `bgr8` 一致；库内按 `model_meta.yaml` 转换为模型所需的 RGB。公共头文件仅使用 OpenCV 和标准库类型。
-
-## 后端
-
-从 Intel 官方 APT 源安装 OpenVINO 开发包（`sudo apt install openvino`），CMake 通过 `find_package(OpenVINO)` 查找。`load` 读取两个 ONNX，核对其几何指纹与发布目录中的几何数据，以 FP32 编译，缓存目录为 `<model_dir>/cache/openvino/`。TensorRT 后端尚未实现。
-
-## 测试与验收
-
-- **金标准一致性**：对发布目录中 `golden/` 的每张图像，检测与否须与 PyTorch 一致，关键点像素最大偏差 < 0.5 pixel。配置 `-DTECH_CORE_GOLDEN_DIR=<发布目录>` 后构建并运行金标准测试。
-- **耗时**：`tech_core_model_benchmark <model_dir> --device CPU` 在 `golden/` 上统计预热后的单帧耗时中位数与 P95（s），比较时须注明硬件型号。
-- **加载失败**：几何指纹不一致、文件缺失、设备编译失败时，`load` 返回 nullptr 并给出可读的错误信息。
-
-## 依赖
-
-`package.xml`：`ament_cmake`、`libopencv-dev`、`yaml-cpp`。OpenVINO 的安装方式见上文。
+[默认测试](../Readme.md#测试)覆盖缩放填充、框还原、裁剪和热图解码。启用回放后，[金标准测试](test/test_golden.cpp)还检查发布目录错误、每帧检出状态、框和置信度，要求至少一帧检出，逐点欧氏偏差小于 0.5 pixel。
