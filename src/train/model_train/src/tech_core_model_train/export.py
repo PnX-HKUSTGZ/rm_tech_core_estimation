@@ -15,7 +15,14 @@ from tech_core_data_generator.dataset import load_manifest, require_empty
 
 from .evaluate import score_prediction
 from .labels import read_yaml, rgb_image, write_yaml
-from .litehrnet.predict import DetectorLitePredictor, best_box, crop_input, decode_prediction, letterbox
+from .litehrnet.predict import (
+    DETECTOR_THRESHOLD,
+    DetectorLitePredictor,
+    best_box,
+    crop_input,
+    decode_prediction,
+    letterbox,
+)
 from .pnp import KeypointModel
 from .yolo import yolo_weights
 
@@ -71,7 +78,7 @@ def verify_release(directory):
         h, w = rgb.shape[:2]
         image, gain, pad = letterbox(rgb, meta["detector"]["input_size"])
         (candidates,) = detector.run(None, {"rgb": image})
-        box, score = best_box(candidates, gain, pad, w, h)
+        box, score = best_box(candidates, gain, pad, w, h, meta["detector"]["threshold"])
         if (box is None) != (case["bbox_xyxy"] is None):
             raise ValueError(f"Detection differs for {case['image']}")
         if box is None:
@@ -153,7 +160,7 @@ def export(detector, keypoints, evaluation, out, verify=False):
             "layout": "NCHW",
             "dtype": "float32",
             "normalization": "divide_by_255",
-            "threshold": 0.25,
+            "threshold": DETECTOR_THRESHOLD,
             "letterbox": {
                 "gain": "320/max(height,width)",
                 "resized_size": "round_to_nearest_even",

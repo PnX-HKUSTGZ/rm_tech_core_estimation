@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from ultralytics.engine.results import Results
 
-from tech_core_model_train.litehrnet.predict import best_box, letterbox
+from tech_core_model_train.litehrnet.predict import DETECTOR_THRESHOLD, best_box, letterbox
 from tech_core_model_train.prediction import restore_points, square_crop
 from tech_core_model_train.yolo import YoloPosePredictor
 
@@ -31,7 +31,7 @@ def test_odd_letterbox_padding_and_top_candidate():
     np.testing.assert_allclose(tensor[0, :, 77, 0], 114 / 255)
     np.testing.assert_allclose(tensor[0, :, 78, 0], [1, 0, 0])
     candidates = np.array([[[160, 32], [158, 110], [128, 25.6], [64, 32], [0.1, 0.9]]])
-    box, score = best_box(candidates, gain, pad, 100, 51)
+    box, score = best_box(candidates, gain, pad, 100, 51, DETECTOR_THRESHOLD)
     np.testing.assert_allclose(box, [6, 5, 14, 15])
     assert score == 0.9
 

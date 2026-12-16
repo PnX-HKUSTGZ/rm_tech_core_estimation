@@ -53,7 +53,7 @@ def test_export_and_golden_replay(tmp_path):
     write_yaml(cases_file, cases)
     with pytest.raises(ValueError, match="Keypoints differ"):
         verify_release(release)
-    cases[0]["bbox_xyxy"] = None
-    write_yaml(cases_file, cases)
+    meta["detector"]["threshold"] = 1.0
+    write_yaml(release / "model_meta.yaml", meta)
     with pytest.raises(ValueError, match="Detection differs"):
         verify_release(release)

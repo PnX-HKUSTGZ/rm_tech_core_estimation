@@ -10,6 +10,8 @@ from ..prediction import Prediction, restore_points, square_crop
 from ..yolo import load_yolo
 from .model import LiteKeypoints, decode_heatmaps
 
+DETECTOR_THRESHOLD = 0.25  ##< 两阶段推理和部署导出共用的检测得分下限。
+
 
 def lite_weights(path):
     """@brief 解析 LiteHRNet 实验目录或显式检查点。
@@ -49,7 +51,7 @@ def letterbox(rgb, side):
     return np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255, gain, np.array([left, top])
 
 
-def best_box(candidates, gain, pad, width, height):
+def best_box(candidates, gain, pad, width, height, threshold):
     """@brief 把得分最高的原始 [cx,cy,w,h,score] 候选解码为裁剪到原图内的 XYXY（单位 pixel）。
 
     @param[in] candidates 形状为 1×5×N 的原始检测器输出。
@@ -57,10 +59,11 @@ def best_box(candidates, gain, pad, width, height):
     @param[in] pad letterbox 左/上填充量，单位 pixel。
     @param[in] width 原图宽度，单位 pixel。
     @param[in] height 原图高度，单位 pixel。
+    @param[in] threshold 检测得分下限，取值 [0,1]。
     @return 上界不含的原图 XYXY（单位 pixel）与得分；漏检时为 (None, 0)。
     """
     x, y, w, h, score = candidates[0, :, candidates[0, 4].argmax()]
-    if score < 0.25:
+    if score < threshold:
         return None, 0.0
     center = np.array([x, y])
     half = np.array([w, h]) / 2
@@ -128,7 +131,7 @@ class DetectorLitePredictor:
         """
         tensor, gain, pad = letterbox(rgb, self.imgsz)
         candidates = self.detector(torch.from_numpy(tensor).to(self.device)).cpu().numpy()
-        box, score = best_box(candidates, gain, pad, rgb.shape[1], rgb.shape[0])
+        box, score = best_box(candidates, gain, pad, rgb.shape[1], rgb.shape[0], DETECTOR_THRESHOLD)
         if box is None:
             return Prediction.missing()
         tensor, transform = crop_input(rgb, box)
