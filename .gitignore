@@ -3,6 +3,7 @@ build/
 install/
 log/
 output/
+/models/
 .venv/
 __pycache__/
 *.egg-info/
