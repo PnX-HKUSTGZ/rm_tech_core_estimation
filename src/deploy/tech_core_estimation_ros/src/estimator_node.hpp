@@ -10,6 +10,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <tech_core_estimation/pnp_estimator.hpp>
 #include <tech_core_estimation_model/tech_core_model.hpp>
@@ -34,9 +35,11 @@ class EstimatorNode : public rclcpp::Node
 {
 public:
   /**
-   * @brief 加载发布目录并订阅同步的原始相机话题。
-   * @param[in] options 组件选项及启动参数覆盖。
-   * @throws std::invalid_argument 请求的推理后端不可用。
+   * @brief 校验启动参数，加载模型并按初始识别状态设置相机订阅。
+   * @param[in] options 组件选项及启动参数，须提供模型发布目录 model_dir。
+   * @throws rclcpp::exceptions::ParameterUninitializedException 未提供 model_dir。
+   * @throws rclcpp::exceptions::InvalidParameterTypeException 启动参数类型不符。
+   * @throws rclcpp::exceptions::InvalidParameterValueException 启动参数值不符合约束。
    * @throws std::runtime_error 无法加载模型发布目录或推理设备。
    */
   explicit EstimatorNode(const rclcpp::NodeOptions & options);
@@ -45,6 +48,12 @@ private:
   using CameraInfo = sensor_msgs::msg::CameraInfo;  ///< 相机标定消息。
   using Image = sensor_msgs::msg::Image;            ///< 相机图像消息。
   using Clock = std::chrono::steady_clock;          ///< 计时与诊断周期使用的单调时钟。
+
+  /**
+   * @brief 通过建立或注销图像与标定的同步订阅切换识别状态。
+   * @param[in] enabled 为真时开始识别，为假时停止，重复指令不改变订阅。
+   */
+  void setEstimationEnabled(bool enabled);
 
   /**
    * @brief 处理一帧原始图像及其时间匹配的相机光学系标定。
@@ -62,7 +71,7 @@ private:
   void publishPose(const std_msgs::msg::Header & header, const Eigen::Isometry3d & camera_from_core);
 
   /**
-   * @brief 报告上一诊断周期内的频率、累计结果计数及最近一次各阶段耗时。
+   * @brief 报告识别状态、上一诊断周期内的频率、累计结果计数及最近一次各阶段耗时。
    * @param[out] status 写入摘要与键值（频率单位 Hz，耗时单位 s）的诊断状态。
    */
   void diagnostics(diagnostic_updater::DiagnosticStatusWrapper & status);
@@ -80,7 +89,8 @@ private:
   std::unique_ptr<tf2_ros::TransformBroadcaster> broadcaster_;  ///< 由 publish_tf 参数启用。
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr pose_pub_;  ///< 世界系中的核心位姿。
   rclcpp::Publisher<Image>::SharedPtr debug_pub_;  ///< 标注后的相机图像。
-  image_transport::CameraSubscriber camera_sub_;  ///< 同步后的图像与内参。
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr enable_sub_;  ///< 识别启停指令。
+  image_transport::CameraSubscriber camera_sub_;  ///< 识别期间持有的图像与标定同步订阅。
   diagnostic_updater::Updater updater_;  ///< 在默认回调组上运行的周期诊断。
   std::uint64_t frames_ = 0;  ///< 同步输入对计数。
   std::uint64_t published_ = 0;  ///< 已发布的世界系位姿计数。

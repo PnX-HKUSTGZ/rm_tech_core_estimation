@@ -4,9 +4,9 @@
 
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 #include <image_transport/image_transport.hpp>
-#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <sensor_msgs/distortion_models.hpp>
+#include <tech_core_estimation_ros/estimator_parameters.hpp>
 
 #include <functional>
 #include <stdexcept>
@@ -20,15 +20,8 @@ using pnp::PoseFailure;
 EstimatorNode::EstimatorNode(const rclcpp::NodeOptions & options)
 : Node("tech_core_estimation", options), buffer_(get_clock()), listener_(buffer_, this), updater_(this)
 {
-  rcl_interfaces::msg::ParameterDescriptor startup;
-  startup.read_only = true;
-  model::ModelOptions model_options;
-  model_options.model_dir = declare_parameter<std::string>("model_dir", startup);
-  const auto backend = declare_parameter<std::string>("backend", "openvino", startup);
-  if (backend != "openvino") {
-    throw std::invalid_argument("Unsupported backend '" + backend + "'. This build supports openvino.");
-  }
-  model_options.device = declare_parameter("device", model_options.device, startup);
+  const Params params = ParamListener(this).get_params();
+  const model::ModelOptions model_options{params.model_dir, model::Backend::kOpenVino, params.device};
   std::string error;
   model_ = model::TechCoreModel::load(model_options, error);
   if (!model_) {
@@ -39,26 +32,40 @@ EstimatorNode::EstimatorNode(const rclcpp::NodeOptions & options)
     keypoints_.points.emplace_back(point.x, point.y, point.z);
   }
 
-  world_frame_ = declare_parameter<std::string>("world_frame", "base_link", startup);
-  core_frame_ = declare_parameter<std::string>("core_frame", "tech_core", startup);
-  tf_timeout_ = declare_parameter("tf_timeout", 0.05, startup);
-  config_.reprojection_threshold = declare_parameter(
-    "pnp.reprojection_threshold", config_.reprojection_threshold, startup);
-  config_.ransac_iterations = declare_parameter("pnp.ransac_iterations", config_.ransac_iterations, startup);
-  config_.ransac_confidence = declare_parameter("pnp.ransac_confidence", config_.ransac_confidence, startup);
-  config_.local_optimization_steps = declare_parameter(
-    "pnp.local_optimization_steps", config_.local_optimization_steps, startup);
-  config_.huber_refinement = declare_parameter("pnp.huber_refinement", config_.huber_refinement, startup);
-  if (declare_parameter("publish_tf", true, startup)) {
+  world_frame_ = params.world_frame;
+  core_frame_ = params.core_frame;
+  tf_timeout_ = params.tf_timeout;
+  config_.reprojection_threshold = params.pnp.reprojection_threshold;
+  config_.ransac_iterations = static_cast<int>(params.pnp.ransac_iterations);
+  config_.ransac_confidence = params.pnp.ransac_confidence;
+  config_.local_optimization_steps = static_cast<int>(params.pnp.local_optimization_steps);
+  config_.huber_refinement = params.pnp.huber_refinement;
+  if (params.publish_tf) {
     broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
   }
   pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/core_pose", 10);
   debug_pub_ = create_publisher<Image>("~/debug_image", 1);
   updater_.setHardwareID(model_options.device);
   updater_.add("Pose estimation", this, &EstimatorNode::diagnostics);
-  camera_sub_ = image_transport::create_camera_subscription(this, "image",
-    std::bind(&EstimatorNode::onFrame, this, std::placeholders::_1, std::placeholders::_2),
-    "raw", rmw_qos_profile_sensor_data);
+  enable_sub_ = create_subscription<std_msgs::msg::Bool>(
+    "~/enable_estimation", rclcpp::QoS(1).reliable().transient_local(),
+    [this](const std_msgs::msg::Bool & message) { setEstimationEnabled(message.data); });
+  setEstimationEnabled(params.start_estimation_init);
+}
+
+void EstimatorNode::setEstimationEnabled(bool enabled)
+{
+  if (enabled == static_cast<bool>(camera_sub_)) {
+    return;
+  }
+  if (enabled) {
+    camera_sub_ = image_transport::create_camera_subscription(this, "image",
+      std::bind(&EstimatorNode::onFrame, this, std::placeholders::_1, std::placeholders::_2),
+      "raw", rmw_qos_profile_sensor_data);
+  } else {
+    camera_sub_ = {};
+  }
+  RCLCPP_INFO(get_logger(), "Pose estimation %s", enabled ? "enabled" : "disabled");
 }
 
 void EstimatorNode::onFrame(const Image::ConstSharedPtr & image, const CameraInfo::ConstSharedPtr & info)
@@ -148,14 +155,18 @@ void EstimatorNode::diagnostics(diagnostic_updater::DiagnosticStatusWrapper & st
   const auto now = Clock::now();
   const double elapsed = std::chrono::duration<double>(now - last_report_).count();
   const auto received = frames_ - previous_frames_;
+  const bool estimating = static_cast<bool>(camera_sub_);
   using Status = diagnostic_msgs::msg::DiagnosticStatus;
-  if (received == 0) {
+  if (!estimating) {
+    status.summary(Status::OK, "Pose estimation disabled");
+  } else if (received == 0) {
     status.summary(Status::STALE, "No synchronized images");
   } else if (published_ == previous_published_) {
     status.summary(Status::WARN, "No poses published");
   } else {
     status.summary(Status::OK, "Publishing poses");
   }
+  status.add("estimating", estimating);
   status.add("frame_rate_hz", received / elapsed);
   status.add("published", published_);
   status.add("no_detection", no_detection_);

@@ -4,7 +4,7 @@ project(tech_core_estimation_ros LANGUAGES CXX)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
-find_package(rcl_interfaces REQUIRED)
+find_package(generate_parameter_library REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
@@ -19,12 +19,14 @@ find_package(tech_core_estimation_model REQUIRED)
 find_package(tech_core_estimation REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core calib3d imgproc)
 
+generate_parameter_library(estimator_parameters src/estimator_parameters.yaml)
+
 add_library(estimator_component SHARED src/estimator_node.cpp src/conversions.cpp)
 target_compile_features(estimator_component PUBLIC cxx_std_17)
-ament_target_dependencies(estimator_component PUBLIC rclcpp rclcpp_components rcl_interfaces builtin_interfaces
+ament_target_dependencies(estimator_component PUBLIC rclcpp rclcpp_components builtin_interfaces
   std_msgs sensor_msgs geometry_msgs diagnostic_msgs diagnostic_updater tf2_ros tf2_eigen cv_bridge
   image_transport tech_core_estimation_model tech_core_estimation)
-target_link_libraries(estimator_component PRIVATE opencv_calib3d opencv_imgproc)
+target_link_libraries(estimator_component PRIVATE estimator_parameters opencv_calib3d opencv_imgproc)
 rclcpp_components_register_node(estimator_component
   PLUGIN "tech_core_estimation_ros::EstimatorNode" EXECUTABLE tech_core_estimation_node)
 
@@ -37,6 +39,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_conversions test/test_conversions.cpp)
   target_include_directories(test_conversions PRIVATE src)
   target_link_libraries(test_conversions estimator_component)
+  ament_add_gtest(test_estimator_node test/test_estimator_node.cpp)
+  target_include_directories(test_estimator_node PRIVATE src)
+  target_link_libraries(test_estimator_node estimator_component)
   if(TECH_CORE_GOLDEN_DIR)
     find_package(launch_testing_ament_cmake REQUIRED)
     add_launch_test(test/test_estimator_launch.py TIMEOUT 120 ENV "TECH_CORE_GOLDEN_DIR=${TECH_CORE_GOLDEN_DIR}")

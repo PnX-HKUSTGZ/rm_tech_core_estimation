@@ -11,42 +11,51 @@ from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, Shutdown, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import PathJoinSubstitution
+from launch_ros.actions import SetParameter
 from launch_ros.substitutions import FindPackageShare
 import launch_testing
 import launch_testing.actions
 import launch_testing.asserts
 import numpy as np
 import rclpy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 import yaml
 
 
 RELEASE = Path(os.environ['TECH_CORE_GOLDEN_DIR'])
+GOLDEN = RELEASE / 'golden'
 IMAGE_TOPIC = '/t6_camera/image_raw'
 INFO_TOPIC = '/t6_calibration'
 
 
 def generate_test_description():
-    """运行已安装的 launch 文件，包括其相互独立的相机话题重映射。"""
+    """@brief 用独立的相机话题重映射启动初始停用的估计节点。
+
+    @return 含正式启动文件和回放时限的 LaunchDescription。
+    """
     path = PathJoinSubstitution([FindPackageShare('tech_core_estimation_ros'), 'launch',
                                  'tech_core_estimation.launch.py'])
     estimator = IncludeLaunchDescription(PythonLaunchDescriptionSource(path), launch_arguments={
         'model_dir': str(RELEASE), 'image': IMAGE_TOPIC, 'camera_info': INFO_TOPIC,
     }.items())
     return LaunchDescription([
+        SetParameter(name='start_estimation_init', value=False),
         estimator, launch_testing.actions.ReadyToTest(),
         TimerAction(period=60.0, actions=[Shutdown(reason='Camera replay deadline')]),
     ])
 
 
 class TestCameraStream(unittest.TestCase):
-    """回放同步输入，检查节点带时间戳的输出与失败计数。"""
+    """@brief 回放同步输入，检查识别启停、带时间戳的输出与失败计数。"""
 
     def setUp(self):
+        """@brief 创建相机和控制发布者，等待节点接收指令并报告识别状态。"""
         rclpy.init()
         self.addCleanup(rclpy.shutdown)
         self.node = rclpy.create_node('t6_camera')
@@ -54,6 +63,12 @@ class TestCameraStream(unittest.TestCase):
         self.bridge = CvBridge()
         self.image_pub = self.node.create_publisher(Image, IMAGE_TOPIC, 5)
         self.info_pub = self.node.create_publisher(CameraInfo, INFO_TOPIC, 5)
+        control_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                 durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        ## 在发布者存续期间保留最近一条识别指令。
+        self.enable_pub = self.node.create_publisher(Bool, '/tech_core_estimation/enable_estimation', control_qos)
+        ## 金标准帧的相机标定与参考解。
+        self.cases = yaml.safe_load((GOLDEN / 'cases.yaml').read_text())
         self.poses = {}
         self.transforms = {}
         self.counts = {}
@@ -72,9 +87,8 @@ class TestCameraStream(unittest.TestCase):
         self.static_tf.sendTransform(static)
         self.world_from_camera = np.array([[0, -1, 0, 1.25], [1, 0, 0, -0.5],
                                            [0, 0, 1, 0], [0, 0, 0, 1]])
-        self.wait_for(lambda: self.image_pub.get_subscription_count() and
-                      self.info_pub.get_subscription_count() and 'published' in self.counts,
-                      'Estimator camera subscriptions and diagnostics', timeout=30)
+        self.wait_for(lambda: self.enable_pub.get_subscription_count() and 'estimating' in self.counts,
+                      'Estimator control subscription and diagnostics', timeout=30)
 
     def on_pose(self, message):
         self.poses[Time.from_msg(message.header.stamp).nanoseconds] = message
@@ -94,6 +108,25 @@ class TestCameraStream(unittest.TestCase):
         while not condition():
             self.assertLess(time.monotonic(), deadline, description)
             rclpy.spin_once(self.node, timeout_sec=0.05)
+
+    def set_estimation(self, enabled):
+        """@brief 发送指令并等待诊断状态和两项相机订阅同步变化。
+
+        @param[in] enabled 为真时开始识别，为假时停止。
+        """
+        self.enable_pub.publish(Bool(data=enabled))
+        expected = int(enabled)
+        self.wait_for(lambda: self.counts['estimating'] == str(enabled) and
+                      self.image_pub.get_subscription_count() == self.info_pub.get_subscription_count() == expected,
+                      f'Camera subscriptions and estimating={enabled}')
+
+    def solvable_frame(self):
+        """@brief 读取启停和故障恢复检查共用的首个可解样本。
+
+        @return BGR8 原图和含相机光学系下核心位姿的金标准记录。
+        """
+        case = next(case for case in self.cases if case['camera_from_core'] is not None)
+        return cv2.imread(str(GOLDEN / case['image'])), case
 
     def send(self, frame, case, optical_frame='camera_optical', stamp=None):
         if stamp is None:
@@ -137,12 +170,35 @@ class TestCameraStream(unittest.TestCase):
         offset = transform.transform.translation
         self.assertEqual([offset.x, offset.y, offset.z], translation)
 
+    def test_enable_estimation(self):
+        """@brief 用同一可解帧检查初始停用、启用和再次停用时的订阅、位姿与 TF。"""
+        frame, case = self.solvable_frame()
+
+        def expect_stopped():
+            """@brief 停用时两项相机订阅均已注销，发送可解帧后无位姿和 TF。"""
+            self.assertEqual(self.counts['estimating'], 'False')
+            self.assertEqual(self.image_pub.get_subscription_count(), 0)
+            self.assertEqual(self.info_pub.get_subscription_count(), 0)
+            before = self.counts
+            stamp = self.send(frame, case)
+            self.wait_for(lambda: self.counts is not before, 'Next diagnostic report while stopped')
+            self.assertEqual(self.counts['published'], before['published'])
+            self.assertNotIn(stamp, self.poses)
+            self.assertNotIn(stamp, self.transforms)
+
+        expect_stopped()
+        self.set_estimation(True)
+        self.expect_pose(frame, case)
+        self.set_estimation(False)
+        expect_stopped()
+
     def test_golden_stream_and_failures(self):
-        golden = RELEASE / 'golden'
-        cases = yaml.safe_load((golden / 'cases.yaml').read_text())
-        for case in cases:
+        """@brief 启用后逐帧验证参考解、异常输入计数和恢复后的输出。"""
+        self.set_estimation(True)
+        self.addCleanup(self.set_estimation, False)
+        for case in self.cases:
             with self.subTest(image=case['image']):
-                frame = cv2.imread(str(golden / case['image']))
+                frame = cv2.imread(str(GOLDEN / case['image']))
                 self.assertIsNotNone(frame)
                 if case['camera_from_core'] is not None:
                     self.expect_pose(frame, case)
@@ -153,8 +209,7 @@ class TestCameraStream(unittest.TestCase):
                 else:
                     self.expect_failure(frame, case, ['no_consensus', 'degenerate', 'no_positive_depth'])
 
-        case = next(case for case in cases if case['camera_from_core'] is not None)
-        frame = cv2.imread(str(golden / case['image']))
+        frame, case = self.solvable_frame()
         self.expect_failure(frame, case, ['invalid_stamp'], stamp=Time())
         self.expect_failure(frame, case, ['tf_timeout'], optical_frame='unconnected_camera_optical')
         self.expect_failure(np.zeros_like(frame), case, ['no_detection'])

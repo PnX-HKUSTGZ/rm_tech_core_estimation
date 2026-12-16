@@ -1,0 +1,90 @@
+tech_core_estimation_ros:
+  model_dir:
+    type: string
+    description: "模型发布目录，必填。目录须允许写入推理缓存。"
+    read_only: true
+    validation:
+      not_empty<>: []
+  backend:
+    type: string
+    description: "加载 ONNX 模型的推理后端。"
+    default_value: "openvino"
+    read_only: true
+    validation:
+      one_of<>: [["openvino"]]
+  device:
+    type: string
+    description: "OpenVINO 推理设备名。"
+    default_value: "CPU"
+    read_only: true
+    validation:
+      not_empty<>: []
+  world_frame:
+    type: string
+    description: "世界系的 TF 名称，作为核心位姿的参考系。"
+    default_value: "base_link"
+    read_only: true
+    validation:
+      not_empty<>: []
+  core_frame:
+    type: string
+    description: "核心系的 TF 名称，作为世界系的子坐标系。"
+    default_value: "tech_core"
+    read_only: true
+    validation:
+      not_empty<>: []
+  tf_timeout:
+    type: double
+    description: "等待采集时刻相机光学系到世界系变换的最长时间，单位 s。"
+    default_value: 0.05
+    read_only: true
+    validation: &positive_finite
+      gt<>: [0.0]
+      lt_eq<>: [1.7976931348623157e+308]  # double 的最大有限值
+  publish_tf:
+    type: bool
+    description: "是否发布核心系在世界系中的 TF，平移单位 m，旋转用单位四元数表示（转角单位 rad）。"
+    default_value: true
+    read_only: true
+    validation: {}
+  start_estimation_init:
+    type: bool
+    description: "节点启动时是否订阅图像和相机标定并开始识别与解算。"
+    default_value: true
+    read_only: true
+    validation: {}
+  pnp:
+    reprojection_threshold:
+      type: double
+      description: "判定内点的原图重投影误差上限，单位 pixel。"
+      default_value: 3.0
+      read_only: true
+      validation: *positive_finite
+    ransac_iterations:
+      type: int
+      description: "RANSAC 最大迭代次数。"
+      default_value: 300
+      read_only: true
+      validation:
+        bounds<>: [1, 2147483647]
+    ransac_confidence:
+      type: double
+      description: "RANSAC 置信度，无量纲。"
+      default_value: 0.999
+      read_only: true
+      validation:
+        gt<>: [0.0]
+        lt<>: [1.0]
+    local_optimization_steps:
+      type: int
+      description: "首次 LM 拟合后的内点重拟合轮数。"
+      default_value: 3
+      read_only: true
+      validation:
+        bounds<>: [0, 10]
+    huber_refinement:
+      type: bool
+      description: "是否对鲁棒解的邻近观测做 Huber 细化。"
+      default_value: true
+      read_only: true
+      validation: {}
