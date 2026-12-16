@@ -154,13 +154,13 @@ def calibrate(samples, model):
 
     @param[in] samples 在标定划分上由 predictions() 缓存的观测。
     @param[in] model 有序的核心系模型，单位 m。
-    @return 胜出的准确数、PCK 与门限。
+    @return 胜出的准确数、PCK 与门限，无可见点时 PCK 为 None。
     """
     choices = []
     for threshold in (0.05, 0.1, 0.25, 0.5):
         scores = [score_prediction(row, pred, threshold, model, elapsed) for row, pred, elapsed in samples]
         metrics = aggregate(scores)
-        choices.append((metrics["accurate"], metrics["pck5"] or 0.0, threshold))
+        choices.append((metrics["accurate"], metrics["pck5"], threshold))
     return max(choices)
 
 
@@ -212,6 +212,7 @@ def evaluate(
         candidate = lite_weights(keypoints).parent / "selection.yaml"
         if candidate.exists():
             selection = candidate
+    calibrating = not selection and keypoint_threshold is None
     if selection:
         frozen = read_yaml(Path(selection))
         check_geometry(frozen)
@@ -221,22 +222,22 @@ def evaluate(
             raise ValueError("Evaluation parameters disagree with the frozen selection")
     else:
         frozen = {"geometry_sha256": geometry_sha256(), "weights_sha256": weights, "source": "fixed"}
-        if keypoint_threshold is None:
+        if calibrating:
             calibration = Path(dev_data).resolve() if dev_data else data
-            rows = calibration_rows(load_manifest(calibration) if dev_data else manifest, bool(dev_data))
-            if dev_data and sha256(calibration / "manifest.yaml") == digest:
-                raise ValueError("Development data cannot also be the evaluation set")
-            _, _, keypoint_threshold = calibrate(list(predictions(calibration, rows, predictor)), model)
             frozen.update(
                 source="mujoco_dev" if dev_data else "blender_val",
-                calibration_sha256=sha256(calibration / "manifest.yaml"),
+                calibration_sha256=sha256(calibration / "manifest.yaml") if dev_data else digest,
             )
-        frozen["keypoint_threshold"] = keypoint_threshold
+        else:
+            frozen["keypoint_threshold"] = keypoint_threshold
     if frozen["source"] == "mujoco_dev" and frozen["calibration_sha256"] == digest:
         raise ValueError("Development data cannot also be the evaluation set")
-    threshold = frozen["keypoint_threshold"]
-    if not 0 < threshold <= 1:
+    if calibrating:
+        rows = calibration_rows(load_manifest(calibration) if dev_data else manifest, bool(dev_data))
+        _, _, frozen["keypoint_threshold"] = calibrate(list(predictions(calibration, rows, predictor)), model)
+    elif not 0 < frozen["keypoint_threshold"] <= 1:
         raise ValueError("Keypoint threshold must be in (0,1]")
+    threshold = frozen["keypoint_threshold"]
     write_yaml(out / "selection.yaml", frozen)
     rows = [r for r in manifest["records"] if r["split"] in ("test", "regular", "stress")]
     if not rows:

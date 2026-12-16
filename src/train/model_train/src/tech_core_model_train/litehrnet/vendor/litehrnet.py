@@ -3,7 +3,6 @@
 # Original licence: Apache License 2.0.
 # ------------------------------------------------------------------------------
 
-import mmengine
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -28,7 +27,7 @@ class SpatialWeighting(BaseModule):
             Default: None, which means using conv2d.
         norm_cfg (dict): Config dict for normalization layer.
             Default: None.
-        act_cfg (dict): Config dict for activation layer.
+        act_cfg (tuple): 两层依次使用的激活配置。
             Default: (dict(type='ReLU'), dict(type='Sigmoid')).
             The last ConvModule uses Sigmoid by default.
         init_cfg (dict or list[dict], optional): Initialization config dict.
@@ -43,10 +42,6 @@ class SpatialWeighting(BaseModule):
                  act_cfg=(dict(type='ReLU'), dict(type='Sigmoid')),
                  init_cfg=None):
         super().__init__(init_cfg=init_cfg)
-        if isinstance(act_cfg, dict):
-            act_cfg = (act_cfg, act_cfg)
-        assert len(act_cfg) == 2
-        assert mmengine.is_tuple_of(act_cfg, dict)
         self.global_avgpool = nn.AdaptiveAvgPool2d(1)
         self.conv1 = ConvModule(
             in_channels=channels,
@@ -82,7 +77,7 @@ class CrossResolutionWeighting(BaseModule):
             Default: None, which means using conv2d.
         norm_cfg (dict): Config dict for normalization layer.
             Default: None.
-        act_cfg (dict): Config dict for activation layer.
+        act_cfg (tuple): 两层依次使用的激活配置。
             Default: (dict(type='ReLU'), dict(type='Sigmoid')).
             The last ConvModule uses Sigmoid by default.
         init_cfg (dict or list[dict], optional): Initialization config dict.
@@ -97,10 +92,6 @@ class CrossResolutionWeighting(BaseModule):
                  act_cfg=(dict(type='ReLU'), dict(type='Sigmoid')),
                  init_cfg=None):
         super().__init__(init_cfg=init_cfg)
-        if isinstance(act_cfg, dict):
-            act_cfg = (act_cfg, act_cfg)
-        assert len(act_cfg) == 2
-        assert mmengine.is_tuple_of(act_cfg, dict)
         self.channels = channels
         total_channel = sum(channels)
         self.conv1 = ConvModule(
@@ -162,7 +153,6 @@ class ConditionalChannelWeighting(BaseModule):
         super().__init__(init_cfg=init_cfg)
         self.with_cp = with_cp
         self.stride = stride
-        assert stride in [1, 2]
 
         branch_channels = [channel // 2 for channel in in_channels]
 
@@ -439,17 +429,6 @@ class ShuffleUnit(BaseModule):
         self.with_cp = with_cp
 
         branch_features = out_channels // 2
-        if self.stride == 1:
-            assert in_channels == branch_features * 2, (
-                f'in_channels ({in_channels}) should equal to '
-                f'branch_features * 2 ({branch_features * 2}) '
-                'when stride is 1')
-
-        if in_channels != branch_features * 2:
-            assert self.stride != 1, (
-                f'stride ({self.stride}) should not equal 1 when '
-                f'in_channels != branch_features * 2')
-
         if self.stride > 1:
             self.branch1 = nn.Sequential(
                 ConvModule(
@@ -560,7 +539,6 @@ class LiteHRModule(BaseModule):
                  with_cp=False,
                  init_cfg=None):
         super().__init__(init_cfg=init_cfg)
-        self._check_branches(num_branches, in_channels)
 
         self.in_channels = in_channels
         self.num_branches = num_branches
@@ -576,18 +554,9 @@ class LiteHRModule(BaseModule):
             self.layers = self._make_weighting_blocks(num_blocks, reduce_ratio)
         elif self.module_type.upper() == 'NAIVE':
             self.layers = self._make_naive_branches(num_branches, num_blocks)
-        else:
-            raise ValueError("module_type should be either 'LITE' or 'NAIVE'.")
         if self.with_fuse:
             self.fuse_layers = self._make_fuse_layers()
             self.relu = nn.ReLU()
-
-    def _check_branches(self, num_branches, in_channels):
-        """Check input to avoid ValueError."""
-        if num_branches != len(in_channels):
-            error_msg = f'NUM_BRANCHES({num_branches}) ' \
-                f'!= NUM_INCHANNELS({len(in_channels)})'
-            raise ValueError(error_msg)
 
     def _make_weighting_blocks(self, num_blocks, reduce_ratio, stride=1):
         """Make channel weighting blocks."""
@@ -640,9 +609,6 @@ class LiteHRModule(BaseModule):
 
     def _make_fuse_layers(self):
         """Make fuse layer."""
-        if self.num_branches == 1:
-            return None
-
         num_branches = self.num_branches
         in_channels = self.in_channels
         fuse_layers = []
@@ -725,9 +691,6 @@ class LiteHRModule(BaseModule):
 
     def forward(self, x):
         """Forward function."""
-        if self.num_branches == 1:
-            return [self.layers[0](x[0])]
-
         if self.module_type.upper() == 'LITE':
             out = self.layers(x)
         elif self.module_type.upper() == 'NAIVE':

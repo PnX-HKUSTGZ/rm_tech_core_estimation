@@ -21,11 +21,12 @@ class LiteKeypoints(nn.Module):
         super().__init__()
         ## 网络深度（18 或 30）。
         self.variant = variant
+        modules, channels = {18: ((2, 4, 2), 40), 30: ((3, 8, 3), 256)}[variant]
         extra = {
             "stem": {"stem_channels": 32, "out_channels": 32, "expand_ratio": 1},
             "num_stages": 3,
             "stages_spec": {
-                "num_modules": (2, 4, 2) if variant == 18 else (3, 8, 3),
+                "num_modules": modules,
                 "num_branches": (2, 3, 4),
                 "num_blocks": (2, 2, 2),
                 "module_type": ("LITE",) * 3,
@@ -37,7 +38,6 @@ class LiteKeypoints(nn.Module):
         }
         ## 兼容 COCO 权重的特征提取器。
         self.backbone = LiteHRNet(extra=extra, in_channels=3)
-        channels = 40 if variant == 18 else 256
         ## 生成 16 张热图的上采样头。
         self.heatmap_head = nn.Sequential(
             nn.ConvTranspose2d(40, channels, 4, 2, 1, bias=False),
@@ -71,8 +71,7 @@ class LiteKeypoints(nn.Module):
         @param[in] path 从 OpenMMLab 下载的可信上游检查点。
         """
         raw = torch.load(path, map_location="cpu", weights_only=False)
-        weights = raw.get("state_dict", raw)
-        weights = {k.removeprefix("backbone."): v for k, v in weights.items() if k.startswith("backbone.")}
+        weights = {k.removeprefix("backbone."): v for k, v in raw["state_dict"].items() if k.startswith("backbone.")}
         self.backbone.load_state_dict(weights, strict=True)
 
 
@@ -80,15 +79,14 @@ def heatmap_targets(pixels: np.ndarray, valid: np.ndarray) -> np.ndarray:
     """@brief 为一张裁剪图编码训练目标。
 
     @param[in] pixels 256×256 裁剪图中的 XY 中心，单位 pixel。
-    @param[in] valid 逐点图像内掩码。
-    @return 16×128×128 连续中心高斯图，σ = 2.5 个热图像素。
+    @param[in] valid 逐点图像内布尔掩码。
+    @return 每点一张 128×128 高斯图，σ = 2.5 pixel，无效点对应全零热图。
     """
     y, x = np.mgrid[:128, :128]
-    centers = np.asarray(pixels, dtype=float) / 2
-    safe = np.nan_to_num(centers, nan=-1e6)
-    maps = np.exp(-((x - safe[:, 0, None, None]) ** 2 + (y - safe[:, 1, None, None]) ** 2) / (2 * 2.5**2))
-    maps[~np.asarray(valid, dtype=bool)] = 0
-    return maps.astype(np.float32)
+    maps = np.zeros((len(pixels), 128, 128), dtype=np.float32)
+    centers = pixels[valid] / 2
+    maps[valid] = np.exp(-((x - centers[:, 0, None, None]) ** 2 + (y - centers[:, 1, None, None]) ** 2) / (2 * 2.5**2))
+    return maps
 
 
 def decode_heatmaps(heatmaps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

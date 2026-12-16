@@ -175,6 +175,19 @@ def test_none_policy_and_copy_fallback(dataset, tmp_path, monkeypatch):
         run(dataset, out, 0, 0, "none", 1)
 
 
+def test_link_io_error_propagates(dataset, tmp_path, monkeypatch):
+    """@brief 硬链接遇到设备读写错误时保留原始错误。"""
+
+    def link_error(*args, **kwargs):
+        """@brief 模拟文件系统返回的设备错误。"""
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(os, "link", link_error)
+    with pytest.raises(OSError) as error:
+        run(dataset, tmp_path / "out", 0, 0, "none", 1)
+    assert error.value.errno == errno.EIO
+
+
 @pytest.mark.parametrize(("copies", "negatives", "policy"), [(-1, 0, "standard"), (1, -0.1, "none")])
 def test_invalid_options(dataset, tmp_path, copies, negatives, policy):
     """@brief 写输出之前拒绝非法的增强参数。"""

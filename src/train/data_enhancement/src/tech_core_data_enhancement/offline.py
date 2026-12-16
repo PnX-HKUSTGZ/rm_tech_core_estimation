@@ -1,5 +1,6 @@
 """@brief 基于 data_generator 清单契约的训练集图像增强。"""
 
+import errno
 import shutil
 from itertools import count
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import yaml
-from tech_core_data_generator import load_manifest
+from tech_core_data_generator.dataset import load_manifest, require_empty
 
 from .photometric import _photometric
 
@@ -144,7 +145,9 @@ def _copy_asset(data: Path, out: Path, relative: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         destination.hardlink_to(data / relative)
-    except OSError:
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
         with (data / relative).open("rb") as src, destination.open("xb") as dst:
             shutil.copyfileobj(src, dst)
 
@@ -200,9 +203,7 @@ def run(data: Path, out: Path, copies: int, negatives: float, policy: str, seed:
         raise ValueError("Expected nonnegative --copies and --negatives")
     rng = np.random.default_rng(seed)
     manifest = load_manifest(data)
-    out.mkdir(parents=True, exist_ok=True)
-    if any(out.iterdir()):
-        raise FileExistsError(f"Output directory must be empty: {out}")
+    require_empty(out)
     parameters = {"copies": copies, "negatives": negatives, "policy": policy, "seed": seed}
     manifest["generator"]["enhancement"] = parameters
     records = _output_records(data, out, manifest["records"], copies if policy == "standard" else 0, negatives, rng)

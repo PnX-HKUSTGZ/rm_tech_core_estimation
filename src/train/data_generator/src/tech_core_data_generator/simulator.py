@@ -9,19 +9,22 @@ from .frame import Frame
 from .geometry import geometry_contract, unobstructed
 from .lighting import LightController, LightState, Team
 
+_DEFAULT_CAMERA = CameraConfig()  ##< 省略相机参数时使用的固定针孔标定。
+_DEFAULT_VIEW = Viewpoint()  ##< 省略视角时使用的核心系相机位置与朝向。
+
 
 class TechCoreSimulator:
     """@brief 用一个可复用的后端与光学相机渲染静止的核心。"""
 
-    def __init__(self, backend: str = "mujoco", camera: CameraConfig | None = None, blender_samples: int = 8):
+    def __init__(self, backend: str = "mujoco", camera: CameraConfig = _DEFAULT_CAMERA, blender_samples: int = 8):
         """@brief 打开离屏渲染器。
 
         @param[in] backend mujoco 或 blender。
-        @param[in] camera 针孔标定（单位 pixel、rad、m）。
+        @param[in] camera 针孔标定（单位 pixel、rad、m），省略时使用 CameraConfig 的默认值。
         @param[in] blender_samples Cycles 每像素采样数。
         """
         self.backend = backend
-        self.camera = camera or CameraConfig()
+        self.camera = camera
         self._points = np.array(geometry_contract()["points_m"])
         self._lights = LightController()
         self.blender_version = None
@@ -41,7 +44,7 @@ class TechCoreSimulator:
 
     def render(
         self,
-        view: Viewpoint | None = None,
+        view: Viewpoint = _DEFAULT_VIEW,
         state: LightState | str = LightState.IDLE,
         team: Team | str = Team.RED,
         time_s: float = 0.0,
@@ -51,7 +54,7 @@ class TechCoreSimulator:
     ) -> Frame:
         """@brief 渲染一个视角，并计算投影关键点与基于三角形的遮挡。
 
-        @param[in] view 核心系中的光学相机视角（单位 m、rad）。
+        @param[in] view 核心系中的光学相机视角（单位 m、rad），省略时使用 Viewpoint 的默认值。
         @param[in] state 规则表灯光状态。
         @param[in] team 指示的队伍颜色。
         @param[in] time_s 灯光绝对时刻，单位 s。
@@ -63,7 +66,6 @@ class TechCoreSimulator:
         """
         state, team = LightState(state), Team(team)
         lamps = self._lights.evaluate(state, team, time_s, target_angle, current_angle)
-        view = view or Viewpoint()
         camera_from_core = view.camera_from_core
         if self.backend == "blender":
             rgb, depth = self._renderer.render(camera_from_core, lamps, appearance)
