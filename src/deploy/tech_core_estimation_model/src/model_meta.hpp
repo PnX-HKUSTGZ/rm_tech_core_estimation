@@ -3,6 +3,7 @@
 #include "tech_core_estimation_model/tech_core_model.hpp"
 
 #include <filesystem>
+#include <string>
 
 namespace tech_core_estimation_model
 {
@@ -20,7 +21,14 @@ struct ModelMeta
   double keypoint_threshold;    ///< 关键点有效的最低置信度。
 };
 
-/** @brief 解析 schema v1 的 model_meta.yaml；其描述的预处理在 image_ops 中实现。 */
-ModelMeta readModelMeta(const std::filesystem::path & file);
+/**
+ * @brief 解析 schema v1 的 model_meta.yaml。
+ * @param[in] file 发布目录中的元数据文件路径。
+ * @param[out] meta 成功时写入几何和两阶段参数。
+ * @param[out] error 版本或关键点数量不符时的诊断。
+ * @return 版本和关键点数量符合约定时返回 true。
+ * @throws YAML::Exception 文件读取或字段解析失败。
+ */
+bool readModelMeta(const std::filesystem::path & file, ModelMeta & meta, std::string & error);
 
 }  // namespace tech_core_estimation_model

@@ -4,8 +4,9 @@
 
 #include <opencv2/dnn.hpp>
 #include <openvino/openvino.hpp>
+#include <yaml-cpp/exceptions.h>
 
-#include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace tech_core_estimation_model
@@ -21,13 +22,23 @@ struct TechCoreModel::Impl
 namespace
 {
 
-/** @brief 加载与 model_meta.yaml 几何一致的 ONNX 图。 */
-std::shared_ptr<ov::Model> readGraph(ov::Core & core, const std::filesystem::path & path, const Geometry & geometry)
+/**
+ * @brief 加载 ONNX 图并比对几何指纹。
+ * @param[in] core OpenVINO 运行时。
+ * @param[in] path ONNX 文件路径。
+ * @param[in] geometry 发布目录声明的关键点几何。
+ * @param[out] error 指纹缺失或不符时的诊断。
+ * @return 指纹一致时返回模型图，否则返回 nullptr。
+ * @throws ov::Exception OpenVINO 读取模型失败。
+ */
+std::shared_ptr<ov::Model> readGraph(ov::Core & core, const std::filesystem::path & path,
+                                     const Geometry & geometry, std::string & error)
 {
   auto graph = core.read_model(path.string());
   if (!graph->has_rt_info("framework", "geometry_sha256") ||
       graph->get_rt_info<std::string>("framework", "geometry_sha256") != geometry.sha256) {
-    throw std::runtime_error(path.string() + ": geometry SHA-256 differs from model_meta.yaml");
+    error = path.string() + ": geometry SHA-256 differs from model_meta.yaml";
+    return nullptr;
   }
   return graph;
 }
@@ -49,20 +60,35 @@ std::unique_ptr<TechCoreModel> TechCoreModel::load(const ModelOptions & options,
   try {
     const std::filesystem::path directory(options.model_dir);
     auto impl = std::make_unique<Impl>();
-    auto & meta = impl->meta;
-    meta = readModelMeta(directory / "model_meta.yaml");
+    if (!readModelMeta(directory / "model_meta.yaml", impl->meta, error)) {
+      return nullptr;
+    }
     ov::Core core;
-    const auto detector = readGraph(core, directory / "detector.onnx", meta.geometry);
-    const auto keypoints = readGraph(core, directory / "keypoints.onnx", meta.geometry);
+    const auto detector = readGraph(core, directory / "detector.onnx", impl->meta.geometry, error);
+    if (!detector) {
+      return nullptr;
+    }
+    const auto keypoints = readGraph(core, directory / "keypoints.onnx", impl->meta.geometry, error);
+    if (!keypoints) {
+      return nullptr;
+    }
     const auto cache = directory / "cache" / "openvino";
-    std::filesystem::create_directories(cache);
+    std::error_code ec;
+    std::filesystem::create_directories(cache, ec);
+    if (ec) {
+      error = cache.string() + ": " + ec.message();
+      return nullptr;
+    }
     core.set_property(ov::cache_dir(cache.string()));
     const auto precision = ov::hint::inference_precision(ov::element::f32);
     impl->detector = core.compile_model(detector, options.device, precision).create_infer_request();
     impl->keypoints = core.compile_model(keypoints, options.device, precision).create_infer_request();
     error.clear();
     return std::unique_ptr<TechCoreModel>(new TechCoreModel(std::move(impl)));
-  } catch (const std::exception & exception) {
+  } catch (const YAML::Exception & exception) {
+    error = exception.what();
+    return nullptr;
+  } catch (const ov::Exception & exception) {
     error = exception.what();
     return nullptr;
   }

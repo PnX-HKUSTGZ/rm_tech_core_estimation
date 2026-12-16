@@ -84,15 +84,15 @@ PoseEstimate TechCoreEstimator::estimate(const Observation & observation) const
     result.failure = PoseFailure::kTooFewPoints;
     return result;
   }
-  if (!detail::noncollinear(selected)) {
+  detail::Calibration camera{{}, camera_.distortion};
+  cv::eigen2cv(camera_.camera_matrix, camera.matrix);
+  detail::Hypotheses hypotheses;
+  if (!detail::generateSeeds(selected, camera, config_, hypotheses)) {
     result.failure = PoseFailure::kDegenerate;
     return result;
   }
-  detail::Calibration camera{{}, camera_.distortion};
-  cv::eigen2cv(camera_.camera_matrix, camera.matrix);
-  const auto seeds = detail::generateSeeds(selected, camera, config_);
   bool saw_positive_depth;
-  auto candidates = detail::refineSeeds(selected, camera, config_, seeds, saw_positive_depth);
+  auto candidates = detail::refineSeeds(selected, camera, config_, hypotheses, saw_positive_depth);
   const bool robust = indices.size() >= 5;
   const double threshold = config_.reprojection_threshold;
   double best_score = std::numeric_limits<double>::infinity();
@@ -112,11 +112,12 @@ PoseEstimate TechCoreEstimator::estimate(const Observation & observation) const
     }
   }
   if (!best) {
-    result.failure = seeds.empty() || saw_positive_depth ? PoseFailure::kNoConsensus : PoseFailure::kNoPositiveDepth;
+    result.failure = hypotheses.seeds.empty() || saw_positive_depth ?
+      PoseFailure::kNoConsensus : PoseFailure::kNoPositiveDepth;
     return result;
   }
   if (robust && config_.huber_refinement) {
-    detail::refineHuber(selected, camera, threshold, *best);
+    detail::refineHuber(selected, camera, threshold, hypotheses, *best);
   }
   cv::Matx33d rotation;
   cv::Rodrigues(best->pose.rotation, rotation);

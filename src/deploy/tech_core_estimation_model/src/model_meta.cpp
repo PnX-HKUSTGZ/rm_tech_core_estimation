@@ -2,22 +2,21 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include <stdexcept>
-
 namespace tech_core_estimation_model
 {
 
-ModelMeta readModelMeta(const std::filesystem::path & file)
+bool readModelMeta(const std::filesystem::path & file, ModelMeta & meta, std::string & error)
 {
   const auto root = YAML::LoadFile(file.string());
   if (root["schema_version"].as<int>() != 1) {
-    throw std::runtime_error("unsupported model_meta.yaml schema_version (expected 1)");
+    error = "unsupported model_meta.yaml schema_version (expected 1)";
+    return false;
   }
   const auto node = root["geometry"];
   if (node["names"].size() != kKeypointCount || node["points_m"].size() != kKeypointCount) {
-    throw std::runtime_error("geometry must contain 16 names and points_m");
+    error = "geometry must contain 16 names and points_m";
+    return false;
   }
-  ModelMeta meta;
   auto & geometry = meta.geometry;
   geometry.profile = node["profile"].as<std::string>();
   geometry.names = node["names"].as<decltype(geometry.names)>();
@@ -36,7 +35,7 @@ ModelMeta readModelMeta(const std::filesystem::path & file)
   meta.heatmap_size = keypoints["heatmap_size"].as<int>();
   meta.padding = keypoints["padding"].as<double>();
   meta.keypoint_threshold = keypoints["threshold"].as<double>();
-  return meta;
+  return true;
 }
 
 }  // namespace tech_core_estimation_model

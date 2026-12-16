@@ -71,6 +71,16 @@ std::vector<int> homographySupport(const Correspondences & observations, const C
   return support;
 }
 
+/**
+ * @brief 识别 SQPnP 直接拟合和 RANSAC 重拟合中的方差断言。
+ * @param[in] error OpenCV 求解器抛出的异常。
+ * @return 归一化图像点的方差低于 SQPnP 下限时返回 true。
+ */
+bool collapsedImagePoints(const cv::Exception & error)
+{
+  return error.func == "computeOmega" && error.err == "point_coordinate_variance >= POINT_VARIANCE_THRESHOLD";
+}
+
 /** @brief 追加 SQPnP 或 AP3P RANSAC 种子及其支持集。 */
 void addRansac(const Correspondences & observations, const Calibration & camera,
                const PnPConfig & config, cv::SolvePnPMethod method,
@@ -82,11 +92,13 @@ void addRansac(const Correspondences & observations, const Calibration & camera,
     solved = cv::solvePnPRansac(observations.points, observations.pixels, camera.matrix,
       camera.distortion, seed.pose.rotation, seed.pose.translation, false, config.ransac_iterations,
       static_cast<float>(config.reprojection_threshold), config.ransac_confidence, seed.support, method);
-  } catch (const cv::Exception &) {
-    // OpenCV 4.6 的 SQPnP 在 RANSAC 重拟合时会拒绝亚像素聚集点。
+  } catch (const cv::Exception & error) {
+    if (!collapsedImagePoints(error)) {
+      throw;
+    }
     return;
   }
-  if (solved && seed.support.size() >= 4) {
+  if (solved) {
     std::sort(seed.support.begin(), seed.support.end());
     addGroup(groups, seed.support);
     seeds.push_back(std::move(seed));
@@ -101,8 +113,10 @@ void addGeneric(const Correspondences & group, const Calibration & camera, cv::S
   try {
     cv::solvePnPGeneric(group.points, group.pixels, camera.matrix, camera.distortion, rotations,
                         translations, false, method);
-  } catch (const cv::Exception &) {
-    // 归一化图像方差过小时，直接 SQPnP 拟合同样可能被拒绝。
+  } catch (const cv::Exception & error) {
+    if (!collapsedImagePoints(error)) {
+      throw;
+    }
     return;
   }
   for (size_t i = 0; i < rotations.size(); ++i) {
@@ -124,24 +138,34 @@ Correspondences Correspondences::subset(const std::vector<int> & indices) const
   return group;
 }
 
-bool noncollinear(const Correspondences & observations)
+bool Hypotheses::isNoncollinear(const Correspondences & observations, const std::vector<int> & support)
 {
-  return spansPlane(singularValues(cv::Mat(observations.points))) &&
-         spansPlane(singularValues(cv::Mat(observations.pixels)));
+  auto [entry, inserted] = noncollinear.try_emplace(support);
+  if (inserted) {
+    const auto group = observations.subset(support);
+    entry->second = spansPlane(singularValues(cv::Mat(group.points))) &&
+                    spansPlane(singularValues(cv::Mat(group.pixels)));
+  }
+  return entry->second;
 }
 
-std::vector<Seed> generateSeeds(const Correspondences & observations, const Calibration & camera,
-                                const PnPConfig & config)
+bool generateSeeds(const Correspondences & observations, const Calibration & camera,
+                   const PnPConfig & config, Hypotheses & hypotheses)
 {
-  std::vector<Seed> seeds;
+  const cv::Mat centered = centeredCoordinates(cv::Mat(observations.points));
+  cv::Mat singular, basis;
+  cv::SVD::compute(centered, singular, cv::noArray(), basis);
+  if (!spansPlane(singular) || !spansPlane(singularValues(cv::Mat(observations.pixels)))) {
+    return false;
+  }
+  const bool is_planar = planar(singular);
   std::vector<int> all(observations.points.size());
   std::iota(all.begin(), all.end(), 0);
+  hypotheses.noncollinear.emplace(all, true);
+  auto & seeds = hypotheses.seeds;
   std::vector<std::vector<int>> groups{all};
   if (all.size() >= 5) {
-    const cv::Mat centered = centeredCoordinates(cv::Mat(observations.points));
-    cv::Mat singular, basis;
-    cv::SVD::compute(centered, singular, cv::noArray(), basis);
-    if (planar(singular)) {
+    if (is_planar) {
       const auto support = homographySupport(observations, camera, config, centered, basis);
       if (support.size() >= 4) {
         addGroup(groups, support);
@@ -160,16 +184,22 @@ std::vector<Seed> generateSeeds(const Correspondences & observations, const Cali
   }
   for (const auto & support : groups) {
     const auto group = observations.subset(support);
-    const cv::Mat singular = singularValues(cv::Mat(group.points));
-    if (!spansPlane(singular) || !spansPlane(singularValues(cv::Mat(group.pixels)))) {
-      continue;
+    bool group_planar = is_planar;
+    if (support.size() < all.size()) {
+      const auto values = singularValues(cv::Mat(group.points));
+      const bool valid = spansPlane(values) && spansPlane(singularValues(cv::Mat(group.pixels)));
+      hypotheses.noncollinear.emplace(support, valid);
+      if (!valid) {
+        continue;
+      }
+      group_planar = planar(values);
     }
     addGeneric(group, camera, cv::SOLVEPNP_SQPNP, support, seeds);
-    if (planar(singular)) {
+    if (group_planar) {
       addGeneric(group, camera, cv::SOLVEPNP_IPPE, support, seeds);
     }
   }
-  return seeds;
+  return true;
 }
 
 }  // namespace tech_core_estimation::detail

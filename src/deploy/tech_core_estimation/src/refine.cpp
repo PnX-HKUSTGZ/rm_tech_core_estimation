@@ -3,7 +3,6 @@
 #include <opencv2/calib3d.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <utility>
 
 namespace tech_core_estimation::detail
@@ -22,7 +21,7 @@ bool positiveDepth(const Correspondences & observations, const Pose & pose)
   for (const auto & point : observations.points) {
     const double depth = rotation(2, 0) * point.x + rotation(2, 1) * point.y +
                          rotation(2, 2) * point.z + pose.translation[2];
-    if (!(depth > 1e-9) || !std::isfinite(depth)) {
+    if (!(depth > 1e-9)) {
       return false;
     }
   }
@@ -67,13 +66,12 @@ double huberCost(const Correspondences & active, const Calibration & camera, con
       cost += distance * distance;
     } else {
       cost += threshold * (2 * distance - threshold);
-    }
-    if (step) {
-      const double weight = std::min(1.0, threshold / std::max(distance, 1e-10));
-      weighted.rowRange(2 * i, 2 * i + 2) *= weight;
+      if (step) {
+        weighted.rowRange(2 * i, 2 * i + 2) *= threshold / distance;
+      }
     }
   }
-  if (step && std::isfinite(cost) && cv::checkRange(weighted)) {
+  if (step) {
     cv::Mat normal = weighted.t() * jacobian.colRange(0, 6);
     const cv::Mat gradient = weighted.t() * cv::Mat(residuals).reshape(1, weighted.rows);
     for (int i = 0; i < 6; ++i) {
@@ -87,20 +85,19 @@ double huberCost(const Correspondences & active, const Calibration & camera, con
 }  // namespace
 
 std::vector<Fit> refineSeeds(const Correspondences & observations, const Calibration & camera,
-                             const PnPConfig & config, const std::vector<Seed> & seeds,
+                             const PnPConfig & config, Hypotheses & hypotheses,
                              bool & saw_positive_depth)
 {
-  const bool robust = observations.points.size() >= 5;
   std::vector<Fit> candidates;
   saw_positive_depth = false;
-  for (const auto & seed : seeds) {
+  for (const auto & seed : hypotheses.seeds) {
     Pose pose = seed.pose;
     if (!positiveDepth(observations, pose)) {
       continue;
     }
     auto support = seed.support;
-    auto group = observations.subset(support);
     for (int iteration = 0; iteration <= config.local_optimization_steps; ++iteration) {
+      const auto group = observations.subset(support);
       cv::solvePnPRefineLM(group.points, group.pixels, camera.matrix, camera.distortion,
         pose.rotation, pose.translation, {cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 50, 1e-10});
       if (!positiveDepth(observations, pose)) {
@@ -108,15 +105,11 @@ std::vector<Fit> refineSeeds(const Correspondences & observations, const Calibra
       }
       saw_positive_depth = true;
       auto fit = evaluate(observations, camera, pose, config.reprojection_threshold);
-      if (fit.inliers.size() < 4) {
-        break;
-      }
-      group = observations.subset(fit.inliers);
-      if (!noncollinear(group)) {
+      if (fit.inliers.size() < 4 || !hypotheses.isNoncollinear(observations, fit.inliers)) {
         break;
       }
       candidates.push_back(std::move(fit));
-      if (!robust || support == candidates.back().inliers) {
+      if (support == candidates.back().inliers) {
         break;
       }
       support = candidates.back().inliers;
@@ -126,7 +119,7 @@ std::vector<Fit> refineSeeds(const Correspondences & observations, const Calibra
 }
 
 void refineHuber(const Correspondences & observations, const Calibration & camera, double threshold,
-                 Fit & best)
+                 Hypotheses & hypotheses, Fit & best)
 {
   std::vector<int> nearby;
   for (size_t i = 0; i < best.residuals.size(); ++i) {
@@ -134,10 +127,10 @@ void refineHuber(const Correspondences & observations, const Calibration & camer
       nearby.push_back(static_cast<int>(i));
     }
   }
-  const auto active = observations.subset(nearby);
-  if (!noncollinear(active)) {
+  if (!hypotheses.isNoncollinear(observations, nearby)) {
     return;
   }
+  const auto active = observations.subset(nearby);
   Pose pose = best.pose;
   for (int iteration = 0; iteration < 8; ++iteration) {
     cv::Vec<double, 6> step{};
@@ -160,7 +153,7 @@ void refineHuber(const Correspondences & observations, const Calibration & camer
     }
   }
   auto final = evaluate(observations, camera, pose, threshold);
-  if (final.inliers.size() >= 4 && noncollinear(observations.subset(final.inliers))) {
+  if (final.inliers.size() >= 4 && hypotheses.isNoncollinear(observations, final.inliers)) {
     best = std::move(final);
   }
 }
