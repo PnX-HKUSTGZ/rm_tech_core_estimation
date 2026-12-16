@@ -74,7 +74,7 @@ Python 调用使用 [TechCoreSimulator](src/tech_core_data_generator/simulator.p
 | 5–14 | `marker` | 初始位姿下标识板上的十个角点 |
 | 15 | `pillar` | 装配柱中心轴与可见端面的交点 |
 
-[geometry_contract 和 geometry_sha256](src/tech_core_data_generator/geometry.py) 提供 `profile`、`names`、`groups`、`points_m` 和规范化摘要。[load_manifest](src/tech_core_data_generator/dataset.py) 核对[几何指纹](../../../Readme.md#几何指纹核对)，并拒绝跨划分复用的 `source_view`。
+[geometry_contract](src/tech_core_data_generator/geometry.py) 提供 `profile`、`names`、`groups`、`points_m`。[load_manifest](src/tech_core_data_generator/dataset.py) 读取版本 1 的清单，拒绝跨划分复用的 `source_view`。
 
 生成时逐条追加 YAML 多文档日志 `records.partial.yaml`。全部完成后才发布 `manifest.yaml`，顶层为 `schema_version: 1`、`geometry`、`generator` 和 `records`。`generator` 保存包版本 `version`、命令行 `argv`、`seed` 和 `blender_version`，使用 MuJoCo 时 `blender_version` 为 `null`。
 
@@ -95,4 +95,4 @@ Python 调用使用 [TechCoreSimulator](src/tech_core_data_generator/simulator.p
 uv run --locked pytest -q data_generator
 ```
 
-用例覆盖几何指纹、采样、灯效、投影与遮挡、清单约束及两种渲染器的轮廓和深度。找不到 Blender 可执行文件时，依赖它的用例标记为跳过。
+用例覆盖关键点几何、采样、灯效、投影与遮挡、清单约束及两种渲染器的轮廓和深度。找不到 Blender 可执行文件时，依赖它的用例标记为跳过。

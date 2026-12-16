@@ -1,11 +1,10 @@
-"""LiteHRNet 热图与检查点契约。"""
+"""LiteHRNet 热图与网络输出契约。"""
 
 import numpy as np
 import pytest
 import torch
 
 from tech_core_model_train.litehrnet.model import LiteKeypoints, decode_heatmaps, heatmap_targets
-from tech_core_model_train.litehrnet.predict import load_keypoints
 
 
 def test_subpixel_heatmaps():
@@ -25,11 +24,3 @@ def test_output_shapes(variant):
     with torch.no_grad():
         maps, logits = LiteKeypoints(variant).eval()(torch.zeros(1, 3, 256, 256))
     assert maps.shape == (1, 16, 128, 128) and logits.shape == (1, 16)
-
-
-def test_mismatched_checkpoint(tmp_path):
-    """@brief 在加载网络参数之前先进行几何校验并拒绝不符者。"""
-    path = tmp_path / "best.pt"
-    torch.save({"geometry_sha256": "wrong-order"}, path)
-    with pytest.raises(ValueError, match="geometry SHA-256"):
-        load_keypoints(path)

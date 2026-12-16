@@ -9,13 +9,12 @@ from tech_core_data_enhancement import photometric
 from tech_core_data_generator.dataset import load_manifest, require_empty
 from torch.utils.data import DataLoader, Dataset
 
-from ..evaluate import calibrate, calibration_rows, model_hashes, predictions
-from ..labels import experiment, image_points, pretrained_file, rgb_image, sha256, write_yaml
+from ..evaluate import calibrate, calibration_rows, predictions
+from ..labels import experiment, image_points, pretrained_file, rgb_image, write_yaml
 from ..pnp import KeypointModel
 from ..prediction import square_crop
-from ..yolo import yolo_weights
 from .model import LiteKeypoints, decode_heatmaps, heatmap_targets
-from .predict import DetectorLitePredictor, lite_weights, load_keypoints
+from .predict import DetectorLitePredictor, load_keypoints
 
 
 class CropDataset(Dataset):
@@ -124,12 +123,7 @@ def _fit(data, out, variant, epochs, batch, learning_rate, seed, device, initial
         dev_rows = calibration_rows(load_manifest(dev_data), True)
         predictor = DetectorLitePredictor(detector, network, device)
         geometry = KeypointModel()
-        report = experiment(data, "finetune", seed, params)
-        report.update(
-            initial_sha256=sha256(lite_weights(initial)),
-            detector_sha256=sha256(yolo_weights(detector)),
-            development_manifest_sha256=sha256(dev_data / "manifest.yaml"),
-        )
+        report = experiment("finetune", seed, params)
     else:
         network = LiteKeypoints(variant)
         names = {
@@ -137,11 +131,10 @@ def _fit(data, out, variant, epochs, batch, learning_rate, seed, device, initial
             30: "litehrnet30_coco_256x192-4176555b_20210626.pth",
         }
         url = "https://download.openmmlab.com/mmpose/top_down/litehrnet/" + names[variant]
-        source = pretrained_file(out, url)
-        network.load_pretrained_backbone(source)
+        network.load_pretrained_backbone(pretrained_file(out, url))
         validation = DataLoader(CropDataset(data, manifest["records"], "val", seed), batch_size=batch)
-        report = experiment(data, "keypoints", seed, params)
-        report.update(pretrained_url=url, pretrained_sha256=sha256(source))
+        report = experiment("keypoints", seed, params)
+        report["pretrained_url"] = url
     params["variant"] = network.variant
     network.to(device)
     optimizer = torch.optim.AdamW(
@@ -183,7 +176,6 @@ def _fit(data, out, variant, epochs, batch, learning_rate, seed, device, initial
             entry["val_crop_error_px"] = error
         checkpoint = {
             "state_dict": network.state_dict(),
-            "geometry_sha256": report["geometry_sha256"],
             "variant": network.variant,
             "epoch": epoch + 1,
         }
@@ -196,17 +188,14 @@ def _fit(data, out, variant, epochs, batch, learning_rate, seed, device, initial
                 write_yaml(
                     out / "selection.yaml",
                     {
-                        "geometry_sha256": report["geometry_sha256"],
                         "source": "mujoco_dev",
-                        "calibration_sha256": report["development_manifest_sha256"],
                         "chosen_epoch": epoch + 1,
-                        "weights_sha256": model_hashes(detector, out),
                         "keypoint_threshold": threshold,
                     },
                 )
         history.append(entry)
         print(entry, flush=True)
-    report.update(history=history, weights_sha256=sha256(out / "best.pt"))
+    report["history"] = history
     write_yaml(out / "experiment.yaml", report)
 
 

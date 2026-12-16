@@ -3,13 +3,13 @@
 import numpy as np
 import pytest
 import torch
-from tech_core_data_generator.geometry import geometry_sha256
+from tech_core_data_generator.geometry import geometry_contract
 from test_labels import dataset
 from ultralytics.nn.tasks import DetectionModel
 
 from tech_core_model_train.evaluate import evaluate
 from tech_core_model_train.export import export, verify_release
-from tech_core_model_train.labels import read_yaml, sha256, write_yaml
+from tech_core_model_train.labels import read_yaml, write_yaml
 from tech_core_model_train.litehrnet.model import LiteKeypoints
 
 
@@ -27,19 +27,24 @@ def test_export_and_golden_replay(tmp_path):
         for branch in model.model[-1].cv3:
             branch[-1].weight.zero_()
             branch[-1].bias.fill_(2.0)
-    identity = {"geometry_sha256": geometry_sha256()}
-    weights = detect / "weights/best.pt"
-    torch.save(dict(identity, model=model, train_args={"imgsz": 320, "task": "detect"}), weights)
-    write_yaml(
-        detect / "experiment.yaml", dict(identity, hyperparameters={"size": "n"}, weights_sha256=sha256(weights))
-    )
-    torch.save(dict(identity, variant=18, state_dict=LiteKeypoints().state_dict()), lite / "best.pt")
-    write_yaml(lite / "experiment.yaml", dict(identity, weights_sha256=sha256(lite / "best.pt")))
+    torch.save({"model": model, "train_args": {"imgsz": 320, "task": "detect"}}, detect / "weights/best.pt")
+    write_yaml(detect / "experiment.yaml", {"hyperparameters": {"size": "n"}})
+    torch.save({"variant": 18, "state_dict": LiteKeypoints().state_dict()}, lite / "best.pt")
     evaluation, release = tmp_path / "evaluation", tmp_path / "release"
     evaluate(data, evaluation, detector=detect, keypoints=lite, keypoint_threshold=0.25)
     export(detect, lite, evaluation, release, verify=True)
     meta = read_yaml(release / "model_meta.yaml")
     assert set(meta) == {"schema_version", "detector", "geometry", "keypoints", "provenance"}
+    assert meta["geometry"] == geometry_contract()
+    lines = (release / "SHA256SUMS").read_text().splitlines()
+    assert {line.split("  ")[1] for line in lines} == {
+        "detector.onnx",
+        "keypoints.onnx",
+        "model_meta.yaml",
+        "golden/cases.yaml",
+        "golden/core.png",
+        "golden/background.png",
+    }
     cases_file = release / "golden/cases.yaml"
     cases = read_yaml(cases_file)
     assert len(cases) == 2 and all(c["bbox_xyxy"] is not None for c in cases)
@@ -51,8 +56,4 @@ def test_export_and_golden_replay(tmp_path):
     cases[0]["bbox_xyxy"] = None
     write_yaml(cases_file, cases)
     with pytest.raises(ValueError, match="Detection differs"):
-        verify_release(release)
-    meta["geometry"]["sha256"] = "changed"
-    write_yaml(release / "model_meta.yaml", meta)
-    with pytest.raises(ValueError, match="geometry"):
         verify_release(release)

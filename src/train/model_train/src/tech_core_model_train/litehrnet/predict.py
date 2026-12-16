@@ -6,7 +6,6 @@ import cv2
 import numpy as np
 import torch
 
-from ..labels import check_geometry
 from ..prediction import Prediction, restore_points, square_crop
 from ..yolo import load_yolo
 from .model import LiteKeypoints, decode_heatmaps
@@ -23,13 +22,12 @@ def lite_weights(path):
 
 
 def load_keypoints(path):
-    """@brief 从已校验几何的权重中加载变体与参数。
+    """@brief 从检查点加载网络变体与参数。
 
     @param[in] path 检查点或实验目录。
     @return 加载到 CPU 的 LiteKeypoints 网络。
     """
     checkpoint = torch.load(lite_weights(path), weights_only=True, map_location="cpu")
-    check_geometry(checkpoint)
     model = LiteKeypoints(checkpoint["variant"])
     model.load_state_dict(checkpoint["state_dict"])
     return model

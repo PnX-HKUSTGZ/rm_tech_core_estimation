@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import yaml
 from PIL import Image
-from tech_core_data_generator import geometry_contract, geometry_sha256, load_manifest
+from tech_core_data_generator import geometry_contract, load_manifest
 from tech_core_data_generator.__main__ import main
 
 
@@ -39,7 +39,7 @@ def test_generated_records_and_reprojections(holdout):
     """@brief 用已完成的清单校验日志、PNG 与投影。"""
     manifest = load_manifest(holdout)
     assert manifest.keys() == {"geometry", "schema_version", "records", "generator"}
-    assert manifest["geometry"] == {**geometry_contract(), "sha256": geometry_sha256()}
+    assert manifest["geometry"] == geometry_contract()
     generator = manifest["generator"]
     assert generator["version"] and generator["argv"][0] == "mujoco" and generator["seed"] == 4
     assert generator["blender_version"] is None
@@ -101,8 +101,8 @@ def test_excludes_known_poses(holdout, tmp_path):
     assert len(fresh) == 3 and all(r["camera_from_core"] not in previous for r in fresh)
 
 
-def test_partial_geometry_and_split_boundaries(holdout, tmp_path):
-    """@brief 拒绝中断的数据集、过期坐标与泄漏的源视角。"""
+def test_partial_dataset_and_split_boundaries(holdout, tmp_path):
+    """@brief 拒绝中断的数据集与跨划分复用的源视角。"""
     shutil.copy(holdout / "records.partial.yaml", tmp_path)
     with pytest.raises(FileNotFoundError, match="manifest.yaml"):
         load_manifest(tmp_path)
@@ -110,11 +110,6 @@ def test_partial_geometry_and_split_boundaries(holdout, tmp_path):
         main(["mujoco", "--out", str(tmp_path)])
     manifest = load_manifest(holdout)
     path = tmp_path / "manifest.yaml"
-    manifest["geometry"]["points_m"][0][0] += 0.001
-    path.write_text(yaml.dump(manifest, Dumper=yaml.CSafeDumper))
-    with pytest.raises(ValueError, match="geometry"):
-        load_manifest(tmp_path)
-    manifest = load_manifest(holdout)
     manifest["records"][2]["source_view"] = manifest["records"][0]["source_view"]
     path.write_text(yaml.dump(manifest, Dumper=yaml.CSafeDumper))
     with pytest.raises(ValueError, match="multiple splits"):

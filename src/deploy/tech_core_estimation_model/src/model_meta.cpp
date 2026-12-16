@@ -25,7 +25,6 @@ bool readModelMeta(const std::filesystem::path & file, ModelMeta & meta, std::st
     const auto xyz = node["points_m"][i].as<std::array<double, 3>>();
     geometry.points_m[i] = {xyz[0], xyz[1], xyz[2]};
   }
-  geometry.sha256 = node["sha256"].as<std::string>();
   const auto detector = root["detector"];
   meta.detector_size = detector["input_size"].as<int>();
   meta.pad_value = detector["letterbox"]["pad_value"].as<int>();

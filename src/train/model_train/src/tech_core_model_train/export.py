@@ -1,5 +1,6 @@
 """@brief 导出固定的两阶段部署计算图，并回放留出的金标准帧。"""
 
+import hashlib
 import shutil
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -8,15 +9,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-import onnx
 import onnxruntime as ort
 import torch
 from tech_core_data_generator.dataset import load_manifest, require_empty
-from tech_core_data_generator.geometry import geometry_contract, geometry_sha256
 
-from .evaluate import model_hashes, score_prediction
-from .labels import check_geometry, read_yaml, rgb_image, sha256, write_yaml
-from .litehrnet.predict import DetectorLitePredictor, best_box, crop_input, decode_prediction, letterbox, lite_weights
+from .evaluate import score_prediction
+from .labels import read_yaml, rgb_image, write_yaml
+from .litehrnet.predict import DetectorLitePredictor, best_box, crop_input, decode_prediction, letterbox
 from .pnp import KeypointModel
 from .yolo import yolo_weights
 
@@ -47,9 +46,6 @@ def export_graphs(detector, keypoints, directory):
                 input_names=["rgb"],
                 output_names=names,
             )
-        graph = onnx.load(path)
-        onnx.helper.set_model_props(graph, {"geometry_sha256": geometry_sha256()})
-        onnx.save(graph, path)
 
 
 def verify_release(directory):
@@ -68,10 +64,6 @@ def verify_release(directory):
         for name in ("detector", "keypoints")
     ]
     meta = read_yaml(directory / "model_meta.yaml")
-    if meta["geometry"] != {**geometry_contract(), "sha256": geometry_sha256()}:
-        raise ValueError("Release geometry differs from the installed geometry contract")
-    for session in (detector, keypoints):
-        check_geometry(session.get_modelmeta().custom_metadata_map)
     errors = []
     cases = read_yaml(directory / "golden/cases.yaml")
     for case in cases:
@@ -143,23 +135,14 @@ def export(detector, keypoints, evaluation, out, verify=False):
     @param[in] verify 发布前用 ONNX Runtime 回放校验。
     """
     evaluation, out = Path(evaluation), Path(out)
-    weights = model_hashes(detector, keypoints)
     summary = read_yaml(evaluation / "summary.yaml")
-    selection = read_yaml(evaluation / "selection.yaml")
-    check_geometry(selection)
-    if weights != selection["weights_sha256"]:
-        raise ValueError("Export weights SHA-256 differs from the evaluated selection")
-    threshold = selection["keypoint_threshold"]
+    threshold = read_yaml(evaluation / "selection.yaml")["keypoint_threshold"]
     data = Path(summary["data"])
     manifest = load_manifest(data)
-    experiment_files = {
-        "detector": yolo_weights(detector).parent.parent / "experiment.yaml",
-        "keypoints": lite_weights(keypoints).parent / "experiment.yaml",
-    }
-    experiments = {name: read_yaml(path) for name, path in experiment_files.items()}
+    experiment = read_yaml(yolo_weights(detector).parent.parent / "experiment.yaml")
     predictor = DetectorLitePredictor(detector, keypoints, "cpu")
     network = predictor.network
-    if predictor.imgsz != 320 or experiments["detector"]["hyperparameters"]["size"] != "n" or network.variant != 18:
+    if predictor.imgsz != 320 or experiment["hyperparameters"]["size"] != "n" or network.variant != 18:
         raise ValueError("Deployment requires YOLO11n at 320 pixel and LiteHRNet-18")
     meta = {
         "schema_version": 1,
@@ -194,7 +177,6 @@ def export(detector, keypoints, evaluation, out, verify=False):
             "confidence": "sigmoid(logit)*clip(peak,0,1)",
         },
         "provenance": {
-            "experiment_sha256": {name: sha256(path) for name, path in experiment_files.items()},
             "evaluation": summary["domains"],
             "exported_at_utc": datetime.now(UTC).isoformat(),
         },
@@ -208,4 +190,10 @@ def export(detector, keypoints, evaluation, out, verify=False):
         _golden(staging / "golden", data, manifest, read_yaml(evaluation / "frames.yaml"), predictor, threshold)
         if verify:
             print("Golden verification", verify_release(staging), flush=True)
+        files = sorted(path for path in staging.rglob("*") if path.is_file())
+        with (staging / "SHA256SUMS").open("w", encoding="utf-8") as sums:
+            for path in files:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                sums.write(f"{digest}  {path.relative_to(staging).as_posix()}\n")
         staging.replace(out)

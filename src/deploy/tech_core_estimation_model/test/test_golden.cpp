@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 
 namespace tech_core_estimation_model
 {
@@ -27,7 +26,6 @@ TEST(Golden, ReplaysEveryPyTorchFrame)
   EXPECT_TRUE(error.empty());
   const auto meta = YAML::LoadFile((release / "model_meta.yaml").string());
   const auto & geometry = model->geometry();
-  EXPECT_EQ(geometry.sha256, meta["geometry"]["sha256"].as<std::string>());
   for (std::size_t i = 0; i < kKeypointCount; ++i) {
     EXPECT_EQ(geometry.names[i], meta["geometry"]["names"][i].as<std::string>());
     const auto xyz = meta["geometry"]["points_m"][i].as<std::array<double, 3>>();
@@ -122,18 +120,6 @@ TEST_F(InvalidRelease, ReportsMissingGraphAndUnavailableDevice)
     std::filesystem::create_symlink(release / name, directory / name);
   }
   expectError("MISSING_DEVICE", "MISSING_DEVICE");
-}
-
-TEST_F(InvalidRelease, RejectsGraphExportedWithAnotherFingerprint)
-{
-  std::filesystem::create_symlink(release / "detector.onnx", directory / "detector.onnx");
-  std::ifstream input(release / "keypoints.onnx", std::ios::binary);
-  std::string bytes{std::istreambuf_iterator<char>(input), {}};
-  const auto fingerprint = bytes.rfind(meta["geometry"]["sha256"].as<std::string>());
-  ASSERT_NE(fingerprint, std::string::npos);
-  bytes[fingerprint] = bytes[fingerprint] == '0' ? '1' : '0';
-  std::ofstream(directory / "keypoints.onnx", std::ios::binary) << bytes;
-  expectError("keypoints.onnx: geometry SHA-256");
 }
 
 }  // namespace

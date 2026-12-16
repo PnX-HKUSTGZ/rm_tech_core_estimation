@@ -1,7 +1,5 @@
 """@brief 核心系关键点及用于自遮挡计算的可视网格。"""
 
-import hashlib
-import json
 from copy import deepcopy
 from functools import cache
 from pathlib import Path
@@ -33,24 +31,6 @@ def geometry_contract() -> dict:
     @return 配置名、名称、分组及对齐的名义核心系 XYZ 坐标（单位 m）。
     """
     return deepcopy(_definition())
-
-
-def _digest(contract: dict) -> str:
-    """@brief 按 geometry_sha256() 中描述的规范形式编码几何数据。"""
-    payload = {key: contract[key] for key in ("profile", "names", "groups")}
-    payload["points_m"] = [[round(value, 9) for value in point] for point in contract["points_m"]]
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-@cache
-def geometry_sha256() -> str:
-    """@brief 计算几何指纹，供数据集与模型元数据使用。
-
-    @return 包含 profile、names、groups 与 points_m 的 UTF-8 JSON 的小写 SHA-256。
-    每个坐标（单位 m）四舍五入到小数点后 9 位，保持数组顺序，对象键排序，
-    使用 Python json.dumps 且 separators 为 (',', ':')，末尾不加换行。
-    """
-    return _digest(_definition())
 
 
 def read_obj(path: Path) -> tuple[np.ndarray, np.ndarray]:

@@ -3,11 +3,10 @@
 from pathlib import Path
 
 import numpy as np
-import torch
 from tech_core_data_generator.dataset import require_empty
 from ultralytics import YOLO
 
-from .labels import check_geometry, experiment, pretrained_file, sha256, write_yaml, yolo_dataset
+from .labels import experiment, pretrained_file, write_yaml, yolo_dataset
 from .prediction import Prediction
 
 
@@ -22,14 +21,13 @@ def yolo_weights(path):
 
 
 def load_yolo(path, task):
-    """@brief 加载训练好的检查点，并校验规范关键点标识与任务类型。
+    """@brief 加载训练好的检查点并核对任务类型。
 
     @param[in] path 实验目录或检查点。
     @param[in] task 期望的 YOLO 任务。
     @return Ultralytics 模型。
     """
     model = YOLO(str(yolo_weights(path)))
-    check_geometry(model.ckpt)
     if model.task != task:
         raise ValueError(f"Expected {task} checkpoint, got {model.task}")
     return model
@@ -53,8 +51,7 @@ def train_yolo(data, out, task="detect", size="n", epochs=20, imgsz=320, batch=8
     dataset = yolo_dataset(data, out / "dataset", task)
     name = f"yolo11{size}" + ("-pose" if task == "pose" else "")
     url = f"https://github.com/ultralytics/assets/releases/download/v8.3.0/{name}.pt"
-    source = pretrained_file(out, url)
-    model = YOLO(str(source))
+    model = YOLO(str(pretrained_file(out, url)))
     best_epoch = 0
 
     def record_epoch(trainer):
@@ -95,18 +92,8 @@ def train_yolo(data, out, task="detect", size="n", epochs=20, imgsz=320, batch=8
         close_mosaic=0,
         verbose=False,
     )
-    report = experiment(data, task, seed, {**vars(model.trainer.args), "size": size})
-    for filename in ("best.pt", "last.pt"):
-        path = out / "weights" / filename
-        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
-        checkpoint["geometry_sha256"] = report["geometry_sha256"]
-        torch.save(checkpoint, path)
-    report.update(
-        chosen_epoch=best_epoch,
-        pretrained_url=url,
-        pretrained_sha256=sha256(source),
-        weights_sha256=sha256(yolo_weights(out)),
-    )
+    report = experiment(task, seed, {**vars(model.trainer.args), "size": size})
+    report.update(chosen_epoch=best_epoch, pretrained_url=url)
     write_yaml(out / "experiment.yaml", report)
 
 

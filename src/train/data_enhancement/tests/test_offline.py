@@ -16,7 +16,6 @@ from tech_core_data_generator import (
     Team,
     Viewpoint,
     geometry_contract,
-    geometry_sha256,
     load_manifest,
 )
 from tech_core_data_generator.camera import project_points
@@ -51,7 +50,7 @@ def dataset(tmp_path):
         records.append(record)
     manifest = {
         "schema_version": 1,
-        "geometry": {**geometry_contract(), "sha256": geometry_sha256()},
+        "geometry": geometry_contract(),
         "generator": {"seed": 14, "version": "0.1.0"},
         "records": records,
     }

@@ -5,7 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
-from tech_core_data_generator.geometry import geometry_contract, geometry_sha256
+from tech_core_data_generator.geometry import geometry_contract
 
 from tech_core_model_train.labels import read_yaml, write_yaml, yolo_dataset
 
@@ -32,9 +32,8 @@ def dataset(root: Path):
         dict(base, id="core", source_view="core", image="core.png", negative=False),
         dict(base, id="background", source_view="background", image="background.png", negative=True, bbox_xyxy=None),
     ]
-    manifest = {"schema_version": 1, "geometry": {**geometry_contract(), "sha256": geometry_sha256()}, "records": rows}
+    manifest = {"schema_version": 1, "geometry": geometry_contract(), "records": rows}
     write_yaml(root / "manifest.yaml", manifest)
-    return manifest
 
 
 @pytest.mark.parametrize("task, columns", [("detect", 5), ("pose", 53)])
@@ -54,13 +53,3 @@ def test_dataset(tmp_path, task, columns):
         assert config["kpt_shape"] == [16, 3] and not bg.exists()
     else:
         assert bg.read_text() == ""
-
-
-def test_wrong_geometry(tmp_path):
-    """@brief 拒绝关键点顺序已变但仍使用原摘要的清单。"""
-    data = tmp_path / "data"
-    manifest = dataset(data)
-    manifest["geometry"]["names"].reverse()
-    write_yaml(data / "manifest.yaml", manifest)
-    with pytest.raises(ValueError, match="geometry"):
-        yolo_dataset(data, tmp_path / "detect", "detect")

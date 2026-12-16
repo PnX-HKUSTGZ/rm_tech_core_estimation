@@ -14,7 +14,6 @@ shell_construction:
     right_shoulder_vertex_index_1based: 8040
     top_xyz_m: [-0.1120000034570694, 0.0, 0.3254493176937103]
     right_shoulder_xyz_m: [-0.1120000034570694, 0.08487057685852051, 0.2764492928981781]
-    sha256: fc2c0b8abb64bf5503f398ab7091e96c11003af156fc606b68cb8485e924b404
   limitations: ['Plane placement and in-plane edge direction come from the existing model, not explicit rule coordinates.',
     The figure does not uniquely determine the absolute E-frame XYZ from coplanarity and symmetry alone., The remaining proposed
       frame corners were excluded because nominal-length locations do not match current rounded mesh features.]

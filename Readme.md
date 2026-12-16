@@ -36,18 +36,9 @@ flowchart TB
 
 | 契约 | 持有者 | 内容 | 使用方 |
 |---|---|---|---|
-| 几何 [keypoints.yaml](src/train/data_generator/src/tech_core_data_generator/keypoints.yaml) | `data_generator` | 配置名、16 个关键点的名称、顺序、分组及核心系坐标（m） | `data_generator` 投影标注，`data_enhancement` 通过清单核对几何，`model_train` 用于参考解算与导出 |
-| 数据集 `manifest.yaml` | `data_generator` | 几何与指纹、图像与掩膜路径、标定、位姿真值、框、关键点与可见性、来源视角、划分及渲染与增强参数 | `data_enhancement` 读写清单，`model_train` 训练与评价，`data_generator` 排除已用视角 |
-| 模型交付 ONNX + `model_meta.yaml` | `model_train` | `detector.onnx`、`keypoints.onnx`、预处理参数、冻结门限、有序几何与指纹 | `tech_core_estimation_model` 加载模型，`tech_core_estimation_ros` 经模型库将三维点交给 `tech_core_estimation` |
-
-### 几何指纹核对
-
-[几何指纹](src/train/data_generator/src/tech_core_data_generator/geometry.py)是 `profile`、`names`、`groups` 和 `points_m` 规范化后的 SHA-256。坐标舍入到小数点后 9 位，数组保留点序，对象按键排序后编码为紧凑的 UTF-8 JSON。
-
-- [加载数据集](src/train/data_generator/src/tech_core_data_generator/dataset.py)时，`manifest.yaml` 的 `geometry.sha256` 必须同时等于已安装生成器的几何指纹和按清单内几何重算的指纹。
-- 训练包[加载检查点或选择文件](src/train/model_train/src/tech_core_model_train/labels.py)时，检查点和 `selection.yaml` 中的 `geometry_sha256` 都必须与已安装生成器的几何指纹一致。
-- 导出时启用 `--verify`，[校验程序](src/train/model_train/src/tech_core_model_train/export.py)先将 `model_meta.yaml` 中的完整 `geometry` 与已安装生成器的几何及指纹逐项比对，再用同一指纹核对两个 ONNX 的 `geometry_sha256`。
-- [C++ 模型库](src/deploy/tech_core_estimation_model/src/tech_core_model.cpp)加载时要求两个 ONNX 都含 `geometry_sha256`，且均与 `model_meta.yaml` 声明的 `geometry.sha256` 相等。部署端不读取 `keypoints.yaml`，也不根据 YAML 中的点名、分组和坐标重算指纹。
+| 几何 [keypoints.yaml](src/train/data_generator/src/tech_core_data_generator/keypoints.yaml) | `data_generator` | 配置名、16 个关键点的名称、顺序、分组及核心系坐标（m） | `data_generator` 投影标注，`data_enhancement` 沿用清单中的点序，`model_train` 用于参考解算与导出 |
+| 数据集 `manifest.yaml` | `data_generator` | 有序几何、图像与掩膜路径、标定、位姿真值、框、关键点与可见性、来源视角、划分及渲染与增强参数 | `data_enhancement` 读写清单，`model_train` 训练与评价，`data_generator` 排除已用视角 |
+| 模型交付 ONNX + `model_meta.yaml` | `model_train` | `detector.onnx`、`keypoints.onnx`、预处理参数、冻结门限、有序几何 | `tech_core_estimation_model` 加载模型，`tech_core_estimation_ros` 经模型库将三维点交给 `tech_core_estimation` |
 
 ## 验证范围
 

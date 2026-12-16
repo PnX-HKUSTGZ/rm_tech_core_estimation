@@ -9,7 +9,7 @@ from PIL import Image
 
 from .appearance import sample_appearance
 from .camera import CameraConfig, sample_random
-from .geometry import _digest, geometry_contract, geometry_sha256
+from .geometry import geometry_contract
 from .lighting import LightState, Team
 from .simulator import TechCoreSimulator
 
@@ -20,15 +20,14 @@ def load_manifest(directory: str | Path) -> dict:
     @param[in] directory 含 manifest.yaml 的数据集根目录。
     @return 路径相对于数据集根目录的清单。
     @throws FileNotFoundError 数据集没有最终清单时抛出。
-    @throws ValueError schema 或几何不兼容，或不同划分共用源视角时抛出。
+    @throws ValueError 清单版本不兼容或不同划分共用源视角时抛出。
     """
     with (Path(directory) / "manifest.yaml").open(encoding="utf-8") as file:
         manifest = yaml.load(file, Loader=yaml.CSafeLoader)
     if manifest["schema_version"] != 1:
         raise ValueError(f"Unsupported dataset schema version {manifest['schema_version']}")
     geometry = manifest["geometry"]
-    if geometry["sha256"] != geometry_sha256() or _digest(geometry) != geometry["sha256"]:
-        raise ValueError("Dataset geometry or SHA-256 differs from the installed geometry contract")
+    manifest["geometry"] = {key: geometry[key] for key in ("profile", "names", "groups", "points_m")}
     owners = {}
     for record in manifest["records"]:
         view, split = record["source_view"], record["split"]
@@ -130,7 +129,7 @@ def generate_dataset(
                 records.append(record)
     manifest = {
         "schema_version": 1,
-        "geometry": {**geometry_contract(), "sha256": geometry_sha256()},
+        "geometry": geometry_contract(),
         "generator": generator,
         "records": records,
     }

@@ -6,12 +6,11 @@ from time import perf_counter
 
 import numpy as np
 from tech_core_data_generator.dataset import load_manifest, require_empty
-from tech_core_data_generator.geometry import geometry_sha256
 
-from .labels import check_geometry, image_points, read_yaml, rgb_image, sha256, write_yaml
+from .labels import image_points, read_yaml, rgb_image, write_yaml
 from .litehrnet.predict import DetectorLitePredictor, lite_weights
 from .pnp import KeypointModel, estimate
-from .yolo import YoloPosePredictor, yolo_weights
+from .yolo import YoloPosePredictor
 
 
 def score_prediction(row, prediction, threshold, model, recognition_s=0.0):
@@ -164,19 +163,6 @@ def calibrate(samples, model):
     return max(choices)
 
 
-def model_hashes(detector, keypoints, pose=None):
-    """@brief 确定与一次选择或评估绑定的推理检查点。
-
-    @param[in] detector 两阶段方案的检测器运行目录或检查点。
-    @param[in] keypoints 两阶段方案的关键点运行目录或检查点。
-    @param[in] pose 直接回归方案的运行目录或检查点（若选用）。
-    @return 角色到 SHA-256 的映射。
-    """
-    if pose:
-        return {"pose": sha256(yolo_weights(pose))}
-    return {"detector": sha256(yolo_weights(detector)), "keypoints": sha256(lite_weights(keypoints))}
-
-
 def evaluate(
     data,
     out,
@@ -196,15 +182,13 @@ def evaluate(
     @param[in] keypoints 与 detector 配对的 LiteHRNet 运行目录或检查点。
     @param[in] pose 基线方案使用的 YOLO pose 运行目录或检查点。
     @param[in] keypoint_threshold 预先声明的固定门限，取值 (0,1]。
-    @param[in] selection 之前已冻结且绑定到这些检查点的 selection.yaml。
+    @param[in] selection 记录已冻结关键点门限的 selection.yaml。
     @param[in] dev_data 可选标定使用的独立 MuJoCo 开发集清单。
     @param[in] device Torch 推理设备。
     @return 按渲染器与划分汇总的指标。
     """
     data, out = Path(data).resolve(), Path(out)
     manifest = load_manifest(data)
-    digest = sha256(data / "manifest.yaml")
-    weights = model_hashes(detector, keypoints, pose)
     predictor = YoloPosePredictor(pose, device) if pose else DetectorLitePredictor(detector, keypoints, device)
     model = KeypointModel()
     require_empty(out)
@@ -212,33 +196,24 @@ def evaluate(
         candidate = lite_weights(keypoints).parent / "selection.yaml"
         if candidate.exists():
             selection = candidate
-    calibrating = not selection and keypoint_threshold is None
-    if selection:
-        frozen = read_yaml(Path(selection))
-        check_geometry(frozen)
-        if frozen["weights_sha256"] != weights:
-            raise ValueError("Selection weights SHA-256 differs from evaluation weights")
-        if dev_data or (keypoint_threshold is not None and keypoint_threshold != frozen["keypoint_threshold"]):
-            raise ValueError("Evaluation parameters disagree with the frozen selection")
-    else:
-        frozen = {"geometry_sha256": geometry_sha256(), "weights_sha256": weights, "source": "fixed"}
-        if calibrating:
-            calibration = Path(dev_data).resolve() if dev_data else data
-            frozen.update(
-                source="mujoco_dev" if dev_data else "blender_val",
-                calibration_sha256=sha256(calibration / "manifest.yaml") if dev_data else digest,
-            )
-        else:
-            frozen["keypoint_threshold"] = keypoint_threshold
-    if frozen["source"] == "mujoco_dev" and frozen["calibration_sha256"] == digest:
-        raise ValueError("Development data cannot also be the evaluation set")
-    if calibrating:
+    if selection is None and keypoint_threshold is None:
+        calibration = Path(dev_data).resolve() if dev_data else data
         rows = calibration_rows(load_manifest(calibration) if dev_data else manifest, bool(dev_data))
-        _, _, frozen["keypoint_threshold"] = calibrate(list(predictions(calibration, rows, predictor)), model)
-    elif not 0 < frozen["keypoint_threshold"] <= 1:
-        raise ValueError("Keypoint threshold must be in (0,1]")
-    threshold = frozen["keypoint_threshold"]
-    write_yaml(out / "selection.yaml", frozen)
+        _, _, threshold = calibrate(list(predictions(calibration, rows, predictor)), model)
+        frozen = {"source": "mujoco_dev" if dev_data else "blender_val"}
+    else:
+        if selection is not None:
+            saved = read_yaml(Path(selection))
+            threshold = saved["keypoint_threshold"]
+            if dev_data or (keypoint_threshold is not None and keypoint_threshold != threshold):
+                raise ValueError("Evaluation parameters disagree with the frozen selection")
+            frozen = {k: saved[k] for k in ("source", "chosen_epoch") if k in saved}
+        else:
+            threshold = keypoint_threshold
+            frozen = {"source": "fixed"}
+        if not 0 < threshold <= 1:
+            raise ValueError("Keypoint threshold must be in (0,1]")
+    write_yaml(out / "selection.yaml", {**frozen, "keypoint_threshold": threshold})
     rows = [r for r in manifest["records"] if r["split"] in ("test", "regular", "stress")]
     if not rows:
         raise ValueError("Evaluation requires held-out test, regular or stress records")
@@ -251,8 +226,6 @@ def evaluate(
         domains[frame["renderer"]][frame["split"]].append(frame)
     summary = {
         "data": str(data),
-        "manifest_sha256": digest,
-        "weights_sha256": weights,
         "keypoint_threshold": threshold,
         "domains": {renderer: {s: aggregate(fs) for s, fs in splits.items()} for renderer, splits in domains.items()},
     }

@@ -12,7 +12,9 @@ OpenCV 的 core、imgproc、imgcodecs、dnn 模块、yaml-cpp 和测试用 GTest
 
 ## 调用
 
-将两个 ONNX 与 `model_meta.yaml` 成套放置。`TechCoreModel::load` [核对几何指纹](../../../Readme.md#几何指纹核对)，按 FP32 精度提示编译，并在发布目录下写入 `cache/openvino/`。运行账户需要该缓存的创建和写入权限。加载返回空指针时从 `error` 读取原因。
+传输完成后，在发布目录中执行 `sha256sum -c SHA256SUMS` 核对模型、元数据和金标准文件的完整性。
+
+`TechCoreModel::load` 读取 `model_meta.yaml`，按 FP32 精度提示编译两个 ONNX，并在发布目录下写入 `cache/openvino/`。运行账户需要该缓存的创建和写入权限。加载返回空指针时从 `error` 读取原因。
 
 每个推理线程使用独立实例。向 `infer` 传入非空 BGR8 图像，库内转换为 RGB。`detected` 为真时，按 `geometry()` 中的顺序把原图观测与核心系三维点（m）配对。加载选项、字段和有效条件见 [tech_core_model.hpp](include/tech_core_estimation_model/tech_core_model.hpp)。
 

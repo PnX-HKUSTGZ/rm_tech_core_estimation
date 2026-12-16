@@ -37,7 +37,6 @@ struct Geometry
   std::array<std::string, kKeypointCount> names;       ///< 关键点标识，按输出顺序。
   std::array<std::string, kKeypointCount> groups;      ///< 每个关键点所属的几何分组。
   std::array<cv::Point3d, kKeypointCount> points_m;    ///< 关键点在核心系中的坐标，单位 m。
-  std::string sha256;                                  ///< 规范化几何数据的 SHA-256。
 };
 
 /** @brief 原图中的检测结果与有序关键点，x 向右、y 向下。 */
@@ -56,7 +55,7 @@ class TechCoreModel
 {
 public:
   /**
-   * @brief 校验发布目录的几何并编译两个推理模型。
+   * @brief 读取发布目录的几何与推理参数并编译两个模型。
    * @param[in] options 发布目录、推理运行时与推理设备。
    * @param[out] error 失败原因；成功时清空。
    * @return 成功时返回模型实例；发布目录或设备出错时返回 nullptr。

@@ -1,14 +1,14 @@
-"""几何指纹、光学约定与采样契约。"""
+"""关键点几何、光学约定与采样契约。"""
 
 import numpy as np
 import pytest
-from tech_core_data_generator import CameraConfig, Viewpoint, geometry_contract, geometry_sha256
+from tech_core_data_generator import CameraConfig, Viewpoint, geometry_contract
 from tech_core_data_generator.camera import project_points, sample_random
 from tech_core_data_generator.geometry import MODEL_DIR, read_obj
 
 
-def test_geometry_matches_rule_mesh_and_published_fingerprint():
-    """@brief 将随包几何固定到实物模型、规则尺寸与摘要。"""
+def test_geometry_matches_rule_and_mesh():
+    """@brief 核对关键点与规则尺寸、模型网格的对应关系。"""
     contract = geometry_contract()
     assert contract["profile"] == "shell5_rule_lengths_model_reference_v2"
     assert len(set(contract["names"])) == 16
@@ -22,7 +22,6 @@ def test_geometry_matches_rule_mesh_and_published_fingerprint():
         assert np.linalg.norm(vertices - point, axis=1).min() < 2e-7
     contract["names"].reverse()
     assert geometry_contract()["names"][0] == "shell_seam_left"
-    assert geometry_sha256() == "66e7cad483b1cd9aca0ceebeeb06652a99791f16689438a93c6bd6a2e76ac34a"
 
 
 def test_front_camera_projection_and_clipping():

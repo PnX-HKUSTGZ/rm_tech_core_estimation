@@ -11,7 +11,7 @@ namespace tech_core_estimation_model
 /** @brief schema v1 中两阶段共用的预处理与解码参数。 */
 struct ModelMeta
 {
-  Geometry geometry;            ///< 关键点顺序、核心系坐标（单位 m）及其指纹。
+  Geometry geometry;            ///< 关键点顺序、核心系坐标（单位 m）。
   int detector_size;            ///< 检测器正方形输入边长，单位 pixel。
   int pad_value;                ///< letterbox 填充灰度值，0–255 字节刻度。
   double box_threshold;         ///< 检测得分下限。

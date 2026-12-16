@@ -1,6 +1,5 @@
 """@brief 面向 YAML 数据集契约的 YOLO 数据集转换与训练来源记录。"""
 
-import hashlib
 import platform
 import shutil
 import urllib.request
@@ -12,17 +11,6 @@ import cv2
 import numpy as np
 import yaml
 from tech_core_data_generator.dataset import load_manifest
-from tech_core_data_generator.geometry import geometry_sha256
-
-
-def sha256(path: Path) -> str:
-    """@brief 返回清单、检查点或实验文件的 SHA-256。
-
-    @param[in] path 输入文件。
-    @return 小写十六进制摘要。
-    """
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def write_yaml(path, data):
@@ -48,15 +36,6 @@ def read_yaml(path):
         return yaml.load(stream, Loader=yaml.CSafeLoader)
 
 
-def check_geometry(checkpoint):
-    """@brief 拒绝缺少有序几何指纹或指纹不一致的权重与选择结果。
-
-    @param[in] checkpoint 含 geometry_sha256 的元数据。
-    """
-    if checkpoint.get("geometry_sha256") != geometry_sha256():
-        raise ValueError("Checkpoint or selection geometry SHA-256 differs from the installed geometry contract")
-
-
 def pretrained_file(out, url):
     """@brief 将上游权重缓存到实验目录旁，并返回本地路径。
 
@@ -75,10 +54,9 @@ def pretrained_file(out, url):
     return path
 
 
-def experiment(data, task, seed, hyperparameters):
-    """@brief 记录版本、种子、训练参数及训练输入的标识。
+def experiment(task, seed, hyperparameters):
+    """@brief 记录训练任务、版本、种子和超参数。
 
-    @param[in] data 训练清单目录。
     @param[in] task 训练子命令。
     @param[in] seed 训练种子。
     @param[in] hyperparameters 优化器与模型配置。
@@ -99,8 +77,6 @@ def experiment(data, task, seed, hyperparameters):
     )
     return {
         "task": task,
-        "geometry_sha256": geometry_sha256(),
-        "manifest_sha256": sha256(data / "manifest.yaml"),
         "seed": seed,
         "hyperparameters": hyperparameters,
         "versions": {

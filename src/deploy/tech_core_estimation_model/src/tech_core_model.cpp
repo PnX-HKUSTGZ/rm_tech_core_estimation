@@ -22,27 +22,6 @@ struct TechCoreModel::Impl
 namespace
 {
 
-/**
- * @brief 加载 ONNX 图并比对几何指纹。
- * @param[in] core OpenVINO 运行时。
- * @param[in] path ONNX 文件路径。
- * @param[in] geometry 发布目录声明的关键点几何。
- * @param[out] error 指纹缺失或不符时的诊断。
- * @return 指纹一致时返回模型图，否则返回 nullptr。
- * @throws ov::Exception OpenVINO 读取模型失败。
- */
-std::shared_ptr<ov::Model> readGraph(ov::Core & core, const std::filesystem::path & path,
-                                     const Geometry & geometry, std::string & error)
-{
-  auto graph = core.read_model(path.string());
-  if (!graph->has_rt_info("framework", "geometry_sha256") ||
-      graph->get_rt_info<std::string>("framework", "geometry_sha256") != geometry.sha256) {
-    error = path.string() + ": geometry SHA-256 differs from model_meta.yaml";
-    return nullptr;
-  }
-  return graph;
-}
-
 /** @brief 按 RGB 顺序填充推理请求的 float32 NCHW 输入，并执行一个阶段。 */
 void runStage(ov::InferRequest & request, const cv::Mat & bgr, double scale)
 {
@@ -64,14 +43,8 @@ std::unique_ptr<TechCoreModel> TechCoreModel::load(const ModelOptions & options,
       return nullptr;
     }
     ov::Core core;
-    const auto detector = readGraph(core, directory / "detector.onnx", impl->meta.geometry, error);
-    if (!detector) {
-      return nullptr;
-    }
-    const auto keypoints = readGraph(core, directory / "keypoints.onnx", impl->meta.geometry, error);
-    if (!keypoints) {
-      return nullptr;
-    }
+    const auto detector = core.read_model((directory / "detector.onnx").string());
+    const auto keypoints = core.read_model((directory / "keypoints.onnx").string());
     const auto cache = directory / "cache" / "openvino";
     std::error_code ec;
     std::filesystem::create_directories(cache, ec);
