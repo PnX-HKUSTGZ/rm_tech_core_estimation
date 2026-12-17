@@ -152,8 +152,8 @@ bool Hypotheses::isNoncollinear(const Correspondences & observations, const std:
 bool generateSeeds(const Correspondences & observations, const Calibration & camera,
                    const PnPConfig & config, Hypotheses & hypotheses)
 {
-  const cv::Mat centered = centeredCoordinates(cv::Mat(observations.points));
   cv::Mat singular, basis;
+  const cv::Mat centered = centeredCoordinates(cv::Mat(observations.points));
   cv::SVD::compute(centered, singular, cv::noArray(), basis);
   if (!spansPlane(singular) || !spansPlane(singularValues(cv::Mat(observations.pixels)))) {
     return false;
